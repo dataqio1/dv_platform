@@ -16,7 +16,7 @@ _Last updated: 2026-10-07 · Gates: 72 pytest, 25/25 functional checks, 35 API r
 ## 0.5 Competitive strategy — how we win (best-in-class)
 
 Grounded in a market scan (Monte Carlo, Soda, Anomalo, Bigeye, Metaplane→Datadog,
-Datafold, GX, Acceldata, Databand, Elementary, Sifflet, Lightup) + the proven DataQ
+Datafold, GX, Acceldata, Databand, Elementary, Sifflet, Lightup) + the proven DV Platform
 engines (datadiff, DMS). Two market shifts matter: **Datadog absorbed Metaplane** (an
 incumbent folding data-obs into unified ops) and **GX Cloud was discontinued** (a gap for
 self-serve). The category is sprinting toward **AI/agent-native**.

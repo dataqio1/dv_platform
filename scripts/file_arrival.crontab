@@ -6,7 +6,7 @@
 # (warning past its warn_after_hours, severe past severe_after_hours).
 #
 # Install (replace the repo path):
-#   ( crontab -l 2>/dev/null; sed 's#/REPO#/home/user/Documents/dataq/dv_platform#' \
+#   ( crontab -l 2>/dev/null; sed 's#/REPO#/home/user/Documents/dvp/dv_platform#' \
 #       scripts/file_arrival.crontab ) | crontab -
 # Inspect:  crontab -l
 # Remove :  crontab -l | grep -v drop_arrival.py | crontab -

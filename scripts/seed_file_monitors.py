@@ -7,7 +7,7 @@ then profiles every table once so the pillars populate.
 
     # start the API first:  PYTHONPATH=src .venv/bin/dvp run
     python scripts/seed_file_monitors.py
-    python scripts/seed_file_monitors.py --base http://app.vexdata.io/api/v1 --no-profile
+    python scripts/seed_file_monitors.py --base http://app.example.com/api/v1 --no-profile
 
 The server process must have boto3 + AWS credentials (env / instance role) to read the bucket.
 A profiling failure for one table is reported and does not stop the rest. Re-running creates

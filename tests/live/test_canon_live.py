@@ -73,7 +73,7 @@ def live(tmp_path_factory):
     store = LocalFileSecretStore(str(secrets))
     conn = sqlite3.connect(db)
     # One representative live connection per dialect we canonicalize for.
-    wanted = {"snowflake": "sf-conn", "oracle": "oracle-dataq"}
+    wanted = {"snowflake": "sf-conn", "oracle": "oracle-conn"}
     connectors: dict[str, object] = {}
     for dialect, name in wanted.items():
         row = conn.execute(
@@ -96,7 +96,7 @@ def live(tmp_path_factory):
         connectors[dialect] = c
     conn.close()
     if not connectors:
-        pytest.skip("no live warehouse reachable (sf-conn / oracle-dataq)")
+        pytest.skip("no live warehouse reachable (sf-conn / oracle-conn)")
     return connectors
 
 
@@ -183,7 +183,7 @@ def test_cross_engine_canonical_is_byte_identical(live):
     cross-engine fingerprint prunes/over-drills wrongly. This is the claim CI alone cannot check."""
     sf, ora = live.get("snowflake"), live.get("oracle")
     if not sf or not ora:
-        pytest.skip("need BOTH sf-conn and oracle-dataq reachable")
+        pytest.skip("need BOTH sf-conn and oracle-conn reachable")
 
     def both(canon_sf: str, canon_ora: str):
         return (_canon_of(sf, "snowflake", canon_sf), _canon_of(ora, "oracle", canon_ora))

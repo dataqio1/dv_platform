@@ -1,5 +1,5 @@
 """Functional test: the fingerprint engine's cross-engine canonical + adaptive dirty-bucket gate,
-run directly against the live benchmark tables (Oracle DATAQ.DQ_BENCH_1M vs Snowflake variants).
+run directly against the live benchmark tables (Oracle DVP.DQ_BENCH_1M vs Snowflake variants).
 
 Expect:
   * 0% identical  → identical by full-table checksum (zero rows pulled) — proves the new _xnorm makes
@@ -48,17 +48,17 @@ def main() -> None:
     opts = CompareOptions(tolerance=0.0, fail_fast=False)
 
     cases = [
-        ("0% identical", "DATAQ_BENCH.PUBLIC.DQ_BENCH_1M"),
-        ("10% clustered", "DATAQ_BENCH.PUBLIC.DQ_BENCH_1M_C10"),
-        ("5% scattered", "DATAQ_BENCH.PUBLIC.DQ_BENCH_1M_D05"),
+        ("0% identical", "BENCH_DB.PUBLIC.DQ_BENCH_1M"),
+        ("10% clustered", "BENCH_DB.PUBLIC.DQ_BENCH_1M_C10"),
+        ("5% scattered", "BENCH_DB.PUBLIC.DQ_BENCH_1M_D05"),
     ]
     for label, tgt in cases:
-        print(f"\n=== {label}  (Oracle DATAQ.DQ_BENCH_1M vs Snowflake {tgt.split('.')[-1]}) ===")
+        print(f"\n=== {label}  (Oracle DVP.DQ_BENCH_1M vs Snowflake {tgt.split('.')[-1]}) ===")
         t0 = time.time()
         try:
             outcome, notes = fingerprint_compare.compare_fingerprint(
                 ora, sf,
-                src_from="DATAQ.DQ_BENCH_1M", dst_from=tgt,
+                src_from="DVP.DQ_BENCH_1M", dst_from=tgt,
                 src_predicate=None, dst_predicate=None,
                 key=["ID"], columns=COLUMNS, dst_columns=COLUMNS,
                 column_types=TYPES, options=opts,

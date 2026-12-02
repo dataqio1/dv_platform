@@ -15,7 +15,7 @@
 #   DST_SNOWFLAKE_ACCOUNT DST_SNOWFLAKE_USER DST_PRIVATE_KEY_PATH
 #
 #   tests/scripts/test_hash_compare.sh
-#   BASE_URL=http://app.vexdata.io tests/scripts/test_hash_compare.sh
+#   BASE_URL=http://app.example.com tests/scripts/test_hash_compare.sh
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

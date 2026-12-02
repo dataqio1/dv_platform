@@ -30,9 +30,9 @@ def main() -> None:
 
     # variant: shift EVERY date by 1 day (100% different on CREATED_DT, all else identical)
     sf.execute(
-        "CREATE OR REPLACE TABLE DATAQ_BENCH.PUBLIC.DQ_BENCH_1M_DATE AS "
+        "CREATE OR REPLACE TABLE BENCH_DB.PUBLIC.DQ_BENCH_1M_DATE AS "
         "SELECT id,name,email,amount,status, DATEADD(day,1,created_dt) AS created_dt, region, note "
-        "FROM DATAQ_BENCH.PUBLIC.DQ_BENCH_1M"
+        "FROM BENCH_DB.PUBLIC.DQ_BENCH_1M"
     )
 
     def pull(connector, from_sql, cols, pred=None, limit=None, order_by=None):
@@ -49,7 +49,7 @@ def main() -> None:
     for label, tgt in [("identical", "DQ_BENCH_1M"), ("date 100% shifted", "DQ_BENCH_1M_DATE")]:
         g = sample_gate.precheck(
             pull, ora, sf,
-            src_from="DATAQ.DQ_BENCH_1M", dst_from=f"DATAQ_BENCH.PUBLIC.{tgt}",
+            src_from="DVP.DQ_BENCH_1M", dst_from=f"BENCH_DB.PUBLIC.{tgt}",
             src_predicate=None, dst_predicate=None,
             key=["ID"], columns=COLS, src_cols=["ID", *COLS], dst_cols=["ID", *COLS],
             column_types=TYPES, options=CompareOptions(),
