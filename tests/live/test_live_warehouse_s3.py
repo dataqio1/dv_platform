@@ -5,7 +5,7 @@ API against the *established* connections in the desktop store (`.dvp/dvp.db` + 
 secrets):
 
   * Snowflake  — key-pair connection `snowflake-dwh-test` → DWH_TEST.DMS_BRONZE (BRZ_* tables)
-  * S3         — `dataq-testing-data/observability/...` seeded by scripts/seed_s3_file_scenarios.py
+  * S3         — `dvp-testing-data/observability/...` seeded by scripts/seed_s3_file_scenarios.py
 
 The app boots in local mode against a *throwaway copy* of the real DB + secrets (so tests never
 mutate the dev store), and because the store's `group_admin` is `local@dv-platform.dev` the
@@ -189,7 +189,7 @@ def test_s3_connection_test_ok(live):
     r = live.client.post(f"{API}/connections/{cid}:test")
     if r.status_code != 200 or not r.json()["data"].get("ok"):
         pytest.skip(f"S3 unreachable: {r.text[:160]}")
-    assert "s3://dataq-testing-data" in r.json()["data"]["detail"]
+    assert "s3://dvp-testing-data" in r.json()["data"]["detail"]
 
 
 def test_s3_csv_profile_and_pillars(live):

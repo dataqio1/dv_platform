@@ -13,8 +13,8 @@ except where a signal clears the ~40% run-to-run noise floor by a wide margin.
 
 ## 1. Setup
 
-- **Source of truth:** Oracle `DATAQ.DQ_BENCH_10M` (clean, 10M rows, 30 mixed-type cols, key `ID`).
-- **Target:** Snowflake `DATAQ_BENCH.PUBLIC.DQ_BENCH_10M` (identical base) + diff variants:
+- **Source of truth:** Oracle `DVP.DQ_BENCH_10M` (clean, 10M rows, 30 mixed-type cols, key `ID`).
+- **Target:** Snowflake `DVP_BENCH.PUBLIC.DQ_BENCH_10M` (identical base) + diff variants:
   - `_D01` 1% scattered, `_D05` 5% scattered, `_D10` 10% scattered (every Nth row perturbed)
   - `_C10` 10% clustered (one contiguous `ID ≤ 1,000,000` block)
   - perturbation: `AMOUNT += 1`, `STATUS = 'CHANGED'`, `NOTE || ' [MODIFIED]'`.
