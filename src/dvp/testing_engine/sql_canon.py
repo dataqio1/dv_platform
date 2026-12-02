@@ -75,7 +75,14 @@ def temporal_text(dialect: str, expr: str, *, is_date: bool = False) -> str:
     d = (dialect or "").lower()
     fmt = "YYYY-MM-DD" if is_date else "YYYY-MM-DD HH24:MI:SS.FF6"
     if d == "oracle":
-        return f"TO_CHAR({expr}, '{fmt}')"
+        if is_date:
+            return f"TO_CHAR({expr}, '{fmt}')"
+        # FF (fractional seconds) is valid ONLY for a TIMESTAMP value, never a DATE. A column
+        # resolved to TIMESTAMP can still be a physical Oracle DATE on one side — DATE vs TIMESTAMP
+        # across the two tables resolves to TIMESTAMP (resolve_compare_type) — and then
+        # TO_CHAR(<DATE>, '…FF6') raises ORA-01821: date format not recognized. CAST AS TIMESTAMP
+        # promotes a DATE (gaining .000000) and is a no-op for a real TIMESTAMP, so FF6 is always valid.
+        return f"TO_CHAR(CAST({expr} AS TIMESTAMP), '{fmt}')"
     if d == "snowflake":
         return f"TO_VARCHAR({expr}, '{fmt}')"
     return f"CAST({expr} AS TEXT)"  # sqlite stores temporals as ISO text already
