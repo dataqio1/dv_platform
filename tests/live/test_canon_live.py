@@ -147,6 +147,20 @@ def test_temporal_canonical_runs_live(dialect, live):
     assert dt == "2021-03-04"                    # DATE stays calendar-only
 
 
+def test_oracle_timestamp_canon_runs_on_a_physical_date_value(live):
+    """Regression for ORA-01821 (date format not recognized).
+
+    When a column is DATE on one side and TIMESTAMP on the other, resolve_compare_type picks
+    TIMESTAMP, so BOTH sides render via temporal_text(is_date=False) — i.e. the FF6 mask is applied
+    to a physical Oracle DATE value. FF is invalid for a DATE, so the un-cast form raised ORA-01821
+    in production. The TIMESTAMP rendering must CAST AS TIMESTAMP first; this runs the real SQL on
+    an Oracle DATE literal to prove it no longer errors and yields the zero-fraction form.
+    """
+    ora = live.get("oracle") or pytest.skip("oracle not reachable")
+    got = _canon_of(ora, "oracle", temporal_text("oracle", _DATE_LITERAL["oracle"], is_date=False))
+    assert got == "2021-03-04 00:00:00.000000"
+
+
 @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
 def test_boolean_canonical_runs_live(dialect, live):
     c = live.get(dialect) or pytest.skip(f"{dialect} not reachable")
