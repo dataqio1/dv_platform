@@ -74,12 +74,16 @@ def test_streaming_identical_tables_all_match(client):
 
 
 def test_streaming_fail_fast_stops_early(client):
-    # Every row differs; fail-fast should stop before scanning all of them.
+    # Every row differs; fail-fast should stop before scanning all of them. Because a single column
+    # differs in ~100% of rows, the Stage-0 sample gate flags it as a systematic difference and halts
+    # for a user decision — acknowledge_systematic is the "compare everything anyway" signal that lets
+    # the streaming engine actually run (which is what this test exercises).
     src_rows = [{"ORDER_ID": i, "AMOUNT": 1} for i in range(1, 101)]
     dst_rows = [{"ORDER_ID": i, "AMOUNT": 2} for i in range(1, 101)]
     src, dst = _conn(client, "ff-src", src_rows), _conn(client, "ff-dst", dst_rows)
     out = _run(client, src, dst, {
         "engine": "streaming", "stream_window": 5, "fail_fast": True, "max_diff_rows": 10,
+        "acknowledge_systematic": True,
     })["result"]["summary"]
     assert out["stopped_early"] is True
     assert out["value_difference_rows"] >= 10          # at least the tripwire
