@@ -177,9 +177,19 @@ export function TablePicker({
   const typeOf = new Map(items.map((i) => [i.name, i.type]));
 
   const q = query.trim().toLowerCase();
+  // Glob-aware filter: a query with * or ? is matched as a wildcard pattern anchored to the whole
+  // name (e.g. `*_vw` → names ending in _vw); otherwise it's a plain substring match.
+  const isGlob = q.includes("*") || q.includes("?");
+  const globRe = isGlob
+    ? new RegExp("^" + q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$")
+    : null;
+  const matchesQuery = (name: string) => {
+    if (!q) return true;
+    const low = name.toLowerCase();
+    return globRe ? globRe.test(low) : low.includes(q);
+  };
   const filtered = items.filter(
-    (i) =>
-      (typeFilter === "all" || i.type === typeFilter) && (!q || i.name.toLowerCase().includes(q)),
+    (i) => (typeFilter === "all" || i.type === typeFilter) && matchesQuery(i.name),
   );
   const nTables = items.filter((i) => i.type !== "view").length;
   const nViews = items.filter((i) => i.type === "view").length;
@@ -259,18 +269,20 @@ export function TablePicker({
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            addTyped();
+            // A wildcard pattern selects every match; a plain name adds that literal table.
+            if (isGlob) { setMany(filtered.map((f) => f.name), true); setQuery(""); }
+            else addTyped();
             e.preventDefault();
           }
         }}
-        placeholder="search tables & views…"
+        placeholder="search or filter (wildcards: *_VW, STG_*)…"
         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
       />
 
       <div className="max-h-56 overflow-auto rounded-lg border border-slate-200">
         {filtered.length === 0 ? (
           <div className="px-3 py-2 text-xs text-slate-400">
-            No match{query ? ` — press Enter to add “${query}”` : ""}.
+            No match{query && !isGlob ? ` — press Enter to add “${query}”` : ""}.
           </div>
         ) : (
           <>
