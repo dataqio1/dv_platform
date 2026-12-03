@@ -378,6 +378,23 @@ export const api = {
     call<MetadataConvention>("PUT", `/metadata-conventions/${seg(id)}`, body),
   deleteMetadataConvention: (id: string) =>
     call<void>("DELETE", `/metadata-conventions/${seg(id)}`),
+  // Create an ETL tool from an uploaded YAML (filled from the shipped template). Raw-text body —
+  // the server validates against the fixed role vocabulary and stores it as this group's own tool.
+  uploadMetadataConventionYaml: async (yamlText: string): Promise<ApiResult<MetadataConvention>> => {
+    const res = await fetch(`${BASE}/metadata-conventions/upload`, {
+      method: "POST",
+      headers: { "content-type": "application/x-yaml" },
+      body: yamlText,
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new ApiError(json.detail || json.title || `HTTP ${res.status}`, res.status);
+    return { data: json.data as MetadataConvention, warnings: (json.warnings as Warning[]) || [] };
+  },
+  // Download links (used in <a href download>): the blank CDC Type-2 template, and an existing tool
+  // exported back to YAML for the edit-and-reupload round-trip.
+  metadataConventionTemplateUrl: () => `${BASE}/metadata-conventions/template`,
+  metadataConventionYamlUrl: (id: string) => `${BASE}/metadata-conventions/${seg(id)}/yaml`,
   // Auto-create a suggested DQ rule pack for selected tables from a SAMPLE of the last batch
   // (no full scan). Rules land as state=suggested, origin=system for accept/remove.
   suggestPack: (monitorId: string, body: { tables?: string[]; sample_size?: number; level?: number; persist?: boolean }) =>

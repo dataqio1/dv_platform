@@ -33,9 +33,15 @@ _DEFAULT_HIGH_DATE = "9999-12-31"
 
 # ETL metadata-column roles, tool-agnostic. Every pipeline stamps some subset into every table;
 # names differ, roles don't. Declared once per connection/monitor and projected onto each table.
+# `surrogate_key`, `version` and `business_key` complete the CDC Type-2 (SCD2) set stamped by custom
+# ETL tools. They're advisory convention metadata (carried in the convention's roles map) and are not
+# projected onto a TableMetadata column (absent from _ROLE_TO_FIELD), so no schema change is needed.
+# (The authoritative, possibly-composite business key still lives in TableMetadata.business_key; the
+# role just lets a tool declare its single business-key column in the convention.)
 METADATA_ROLES = (
     "loaded_at", "updated_at", "created_at", "batch_id", "source_system", "job_run_id",
     "soft_delete_flag", "record_hash", "effective_from", "effective_to", "current_flag",
+    "surrogate_key", "version", "business_key",
 )
 
 # Shipped presets: tool → role→column map (+ optional scd2 config). `custom`/`auto` are handled in
