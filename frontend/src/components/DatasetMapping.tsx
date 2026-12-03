@@ -509,13 +509,21 @@ function ColumnMap({ src, dst, mapping, onChange }: {
   const [dstCols, setDstCols] = useState<string[]>([]);
   const [suggestion, setSuggestion] = useState<MappingSuggestion | null>(null);
   const [mode, setMode] = useState<"fuzzy" | "deep">("fuzzy");
+  // After a "Refresh columns" merge: which source columns were newly added / dropped since the
+  // mapping was saved — so the row list can flag them and we can show a one-line summary.
+  const [newCols, setNewCols] = useState<Set<string>>(new Set());
+  const [droppedCols, setDroppedCols] = useState<string[]>([]);
 
   // Fuzzy = match on column names only (instant). Deep = also sample data and match the leftover
-  // columns by value overlap (slower, probabilistic). `replace` overwrites current column rows
-  // with the new mapping (used when the user switches mode); the first load keeps any prior edits.
+  // columns by value overlap (slower, probabilistic). `apply` controls how the fetched columns
+  // meet the existing rows:
+  //   "replace" — overwrite all rows with the fresh auto-mapping (used when switching match mode)
+  //   "keep"    — ignore the fetch, keep prior rows (first load of an already-saved mapping)
+  //   "merge"   — Refresh: keep each surviving column's include/exclude + target choice, APPEND
+  //               columns added to the table since, and drop columns that no longer exist.
   // Key detection is part of mapping (a compare can't line up rows without a key), so we always
   // ask for the key here instead of behind a separate button.
-  const runMapping = async (m: "fuzzy" | "deep", replace: boolean) => {
+  const runMapping = async (m: "fuzzy" | "deep", apply: "replace" | "keep" | "merge") => {
     setLoading(true);
     try {
       const r = await api.suggestMapping(datasetSpec(src), datasetSpec(dst), true, m);
@@ -523,15 +531,31 @@ function ColumnMap({ src, dst, mapping, onChange }: {
       setSuggestion(s);
       setMode(m);
       setDstCols(s.target_columns || []);
-      const cols: ColPair[] = (s.source_columns || []).map((srcName) => {
+      const fresh: ColPair[] = (s.source_columns || []).map((srcName) => {
         const mm = (s.mappings || []).find((x) => x.source === srcName);
         return { src: srcName, dst: mm?.target ?? "", include: !!mm };
       });
+      let columns = fresh;
+      if (apply === "keep" && mapping.columns) {
+        columns = mapping.columns;
+      } else if (apply === "merge" && mapping.columns) {
+        const existing = mapping.columns;
+        const freshSrc = new Set(fresh.map((c) => c.src));
+        const existingSrc = new Set(existing.map((c) => c.src));
+        const kept = existing.filter((c) => freshSrc.has(c.src)); // preserve the user's choices
+        const added = fresh.filter((c) => !existingSrc.has(c.src)); // new table columns (auto-mapped)
+        columns = [...kept, ...added];
+        setNewCols(new Set(added.map((c) => c.src)));
+        setDroppedCols(existing.filter((c) => !freshSrc.has(c.src)).map((c) => c.src));
+      } else {
+        setNewCols(new Set());
+        setDroppedCols([]);
+      }
       onChange({
         colsLoaded: true,
         key: mapping.key || (s.source_key || []).join(", "),
         keyMethod: s.key_method,
-        columns: replace || !mapping.columns ? cols : mapping.columns,
+        columns,
       });
     } catch {
       onChange({ colsLoaded: true });
@@ -542,7 +566,7 @@ function ColumnMap({ src, dst, mapping, onChange }: {
 
   useEffect(() => {
     if (mapping.colsLoaded) return;
-    runMapping("fuzzy", false);
+    runMapping("fuzzy", "keep");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapping.colsLoaded]);
 
@@ -594,15 +618,33 @@ function ColumnMap({ src, dst, mapping, onChange }: {
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <span className="font-semibold text-slate-500">Match columns by:</span>
         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5">
-          <button onClick={() => runMapping("fuzzy", true)} className={modeBtn(mode === "fuzzy")} title="Match on column names only (instant)">Fuzzy Mapping</button>
-          <button onClick={() => runMapping("deep", true)} className={`${modeBtn(mode === "deep")} inline-flex items-center gap-1`} title="Sample data and match renamed columns by value overlap">
+          <button onClick={() => runMapping("fuzzy", "replace")} className={modeBtn(mode === "fuzzy")} title="Match on column names only (instant)">Fuzzy Mapping</button>
+          <button onClick={() => runMapping("deep", "replace")} className={`${modeBtn(mode === "deep")} inline-flex items-center gap-1`} title="Sample data and match renamed columns by value overlap">
             <SparkleIcon /> Deep Data Analysis Mapping
           </button>
         </div>
+        {/* Refresh: pick up columns added to the table since, WITHOUT losing include/exclude choices. */}
+        <button
+          onClick={() => runMapping(mode, "merge")}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-500 hover:border-teal hover:text-teal-700"
+          title="Re-fetch the current columns and add any new ones, keeping your include/exclude and target choices"
+        >
+          ↻ Refresh columns
+        </button>
         {mode === "deep"
           ? <span className="text-slate-400">matched by sampling data — confirm the % probabilities below</span>
           : <span className="text-slate-400">matched by name — switch to ✨ Deep Data Analysis to line up renamed columns</span>}
       </div>
+
+      {/* Summary of the last Refresh merge — new columns added (default compared), old ones dropped. */}
+      {(newCols.size > 0 || droppedCols.length > 0) && (
+        <div className="rounded-lg border border-teal/30 bg-teal/5 px-3 py-2 text-[11px] text-teal-800">
+          ↻ Refreshed from the source.{" "}
+          {newCols.size > 0 && <span><span className="font-semibold">{newCols.size} new column{newCols.size === 1 ? "" : "s"}</span> added (marked below, compared by default){droppedCols.length ? "; " : "."}</span>}
+          {droppedCols.length > 0 && <span><span className="font-semibold">{droppedCols.length}</span> no longer in the table and dropped: {droppedCols.join(", ")}.</span>}
+          {" "}Review and adjust, then save.
+        </div>
+      )}
 
       {/* Tell the user plainly what we COULDN'T match — don't let unmapped columns pass silently. */}
       {(() => {
@@ -677,7 +719,10 @@ function ColumnMap({ src, dst, mapping, onChange }: {
                 <span className="text-center">
                   <input type="checkbox" checked={isKey} onChange={(e) => toggleKey(c.src, e.target.checked)} title="use as key column" />
                 </span>
-                <span className={`truncate font-medium ${isKey ? "text-teal-800" : "text-navy"}`} title={c.src}>{c.src}</span>
+                <span className={`flex items-center gap-1 truncate font-medium ${isKey ? "text-teal-800" : "text-navy"}`} title={c.src}>
+                  <span className="truncate">{c.src}</span>
+                  {newCols.has(c.src) && <span className="shrink-0 rounded bg-teal/10 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-teal-700">new</span>}
+                </span>
                 <span className="text-slate-300">→</span>
                 <select value={c.dst} onChange={(e) => setCol(i, { dst: e.target.value })}
                   className="w-full rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] outline-none focus:border-teal">
