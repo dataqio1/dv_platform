@@ -31,7 +31,7 @@ jobs:
       - name: Install (dev + non-spark extras)
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev,snowflake,oracle,files,aws]"
+          pip install -e ".[dev,snowflake,oracle,files,aws,pdf]"
       - name: pytest (excluding live warehouse tests)
         run: pytest --ignore=tests/live -q
 
