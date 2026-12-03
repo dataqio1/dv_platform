@@ -645,6 +645,21 @@ class TableMetadataService:
 def classify_pattern(
     columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
 ) -> dict:
+    """Propose a load pattern from a column profile (see `_classify_heuristic`), then overlay the
+    convention's declared columns. A convention is an authoritative declaration ("this tool always
+    stamps these columns"), so every role it maps whose column EXISTS in this table is surfaced —
+    regardless of the detected pattern. This fills gaps only (e.g. batch_id on a full_snapshot or
+    reference table), leaving heuristic-resolved fields and their paired types intact."""
+    result = _classify_heuristic(columns, row_count, convention=convention)
+    if convention:
+        for field, col in project_convention(convention, columns)["fields"].items():
+            result.setdefault(field, col)
+    return result
+
+
+def _classify_heuristic(
+    columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
+) -> dict:
     """Heuristically propose a load pattern from a column profile. Name-tolerant (substring/suffix)
     so prefixed real-world names like `src_eff_start_date` are recognised, SCD2 end-date aware, and
     **convention-first**: any role resolved by the monitor's ETL metadata-column convention is used

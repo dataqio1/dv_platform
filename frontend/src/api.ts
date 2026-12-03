@@ -236,10 +236,17 @@ export const api = {
       "GET",
       "/table-metadata/pattern-specs"
     ),
-  classifyPattern: (columns: { name: string; data_type: string }[], rowCount?: number | null) =>
+  classifyPattern: (
+    columns: { name: string; data_type: string }[],
+    rowCount?: number | null,
+    convention?: Record<string, string> | null,
+  ) =>
     call<Record<string, unknown>>("POST", "/table-metadata/classify", {
       columns,
       row_count: rowCount ?? null,
+      // The selected ETL tool's role→column map, so auto-detect resolves the tool's declared
+      // columns (e.g. batch_id → INGEST_BATCH_ID) convention-first.
+      convention: convention && Object.keys(convention).length ? convention : undefined,
     }),
   ruleSuggestions: (loadPattern: string) =>
     call<RuleSuggestion[]>("GET", `/table-metadata/rule-suggestions?load_pattern=${encodeURIComponent(loadPattern)}`),

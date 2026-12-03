@@ -212,25 +212,31 @@ export default function CreateMonitor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables]);
 
+  // Every per-table load-config field auto-detect can fill — so the selected ETL tool's declared
+  // columns (batch_id, SCD2 dates, etc.) all flow through, not just a hand-picked subset.
+  const DETECT_FIELDS = [
+    "watermark_column", "watermark_type", "changed_at_column", "effective_from_column",
+    "effective_to_column", "current_flag_column", "partition_column", "batch_id_column",
+    "business_key", "active_mode", "high_date_value", "open_end_is_null", "current_flag_value",
+    "freshness_sla_seconds",
+  ] as const;
+
   const autoDetect = async (t: string) => {
     setDetecting((m) => ({ ...m, [t]: true }));
     try {
       const cols = await fetchCols(t);
-      const r = await api.classifyPattern(cols.map((c) => ({ name: c.name, data_type: c.data_type })));
+      // Pass the selected ETL tool's role→column map so detection resolves its declared columns
+      // convention-first (e.g. batch_id → INGEST_BATCH_ID), on every table that has them.
+      const convRoles = metadataPreset ? presets[metadataPreset]?.roles : undefined;
+      const r = await api.classifyPattern(
+        cols.map((c) => ({ name: c.name, data_type: c.data_type })), null, convRoles,
+      );
       const d = r.data as Record<string, unknown>;
-      setConfigs((prev) => ({
-        ...prev,
-        [t]: {
-          load_pattern: (d.load_pattern as string) ?? "unknown",
-          watermark_column: d.watermark_column as string | undefined,
-          watermark_type: d.watermark_type as string | undefined,
-          changed_at_column: d.changed_at_column as string | undefined,
-          effective_from_column: d.effective_from_column as string | undefined,
-          current_flag_column: d.current_flag_column as string | undefined,
-          partition_column: d.partition_column as string | undefined,
-          freshness_sla_seconds: (d.freshness_sla_seconds as number | undefined) ?? null,
-        },
-      }));
+      const next: TableLoadConfig = { load_pattern: (d.load_pattern as string) ?? "unknown" };
+      for (const k of DETECT_FIELDS) {
+        if (d[k] !== undefined && d[k] !== null && d[k] !== "") (next as unknown as Record<string, unknown>)[k] = d[k];
+      }
+      setConfigs((prev) => ({ ...prev, [t]: next }));
     } catch (e) {
       setErr((e as Error).message);
     } finally {
