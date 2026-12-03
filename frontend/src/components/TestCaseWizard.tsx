@@ -997,7 +997,10 @@ export function TestCaseWizard({
             for (const c of included) cm[c.src] = c.dst;
             if (Object.keys(cm).length) pairOpts.column_mappings = cm;
             if (backend === "data" && included.length) pairOpts.columns = included.map((c) => c.src);
-            if (backend === "schema" && excluded.length) pairOpts.ignore_columns = excluded.map((c) => c.src);
+            // Persist unselected columns for data compares too (not just schema) so Edit can restore
+            // them as unchecked rows — without re-running the expensive "Map columns" schema fetch.
+            if ((backend === "schema" || backend === "data") && excluded.length)
+              pairOpts.ignore_columns = excluded.map((c) => c.src);
           }
           // Per-table counts conditions override the batch-level pass condition for this pair.
           if (backend === "count") {
@@ -1099,7 +1102,10 @@ export function TestCaseWizard({
         for (const c of included) if (c.src !== c.dst) cm[c.src] = c.dst;
         if (Object.keys(cm).length) opts.column_mappings = cm;
         if (backend === "data" && included.length) opts.columns = included.map((c) => c.src);
-        if (backend === "schema" && excluded.length) opts.ignore_columns = excluded.map((c) => c.src);
+        // Persist unselected columns for data compares too (not just schema) so Edit can restore
+        // them as unchecked rows — without re-running the expensive "Map columns" schema fetch.
+        if ((backend === "schema" || backend === "data") && excluded.length)
+          opts.ignore_columns = excluded.map((c) => c.src);
       }
       // Carry through any stored options the wizard doesn't model (e.g. timeout_seconds).
       const original = (editJob.options ?? {}) as Record<string, unknown>;
@@ -1162,7 +1168,10 @@ export function TestCaseWizard({
           for (const c of included) if (c.src !== c.dst) cm[c.src] = c.dst;
           if (Object.keys(cm).length) po.column_mappings = cm;
           if (backend === "data" && included.length) po.columns = included.map((c) => c.src);
-          if (backend === "schema" && excluded.length) po.ignore_columns = excluded.map((c) => c.src);
+          // Persist unselected columns for data compares too (not just schema) so Edit can restore
+          // them as unchecked rows — without re-running the expensive "Map columns" schema fetch.
+          if ((backend === "schema" || backend === "data") && excluded.length)
+            po.ignore_columns = excluded.map((c) => c.src);
         }
         if (backend === "count") {
           if (m.direction) po.direction = m.direction;
