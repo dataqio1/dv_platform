@@ -107,6 +107,20 @@ def test_scd2_backfill_seeds_both_volume_series(client):
     assert "learning" not in {o["status"] for o in run["observations"]}
 
 
+def test_scd2_backfill_runs_on_monitor_run(client):
+    # The create flow kicks off a full monitor run (:run), NOT the :profile endpoint — assert the
+    # backfill fires on that path too (regression: the hook used to only be on :profile).
+    mid, _table_ref, today, _ws = _setup(client, "dw-run")
+    r = client.post(f"{API}/monitors/{mid}:run")
+    assert r.status_code == 200, r.text
+    metrics = _metrics(client, mid)
+    assert "CUSTOMER_DIM rows/day" in metrics and "CUSTOMER_DIM active rows" in metrics
+    new_by_day = _by_day(client, metrics["CUSTOMER_DIM rows/day"]["id"])
+    act_by_day = _by_day(client, metrics["CUSTOMER_DIM active rows"]["id"])
+    assert len(new_by_day) == LOOKBACK and len(act_by_day) == LOOKBACK
+    assert act_by_day[today.isoformat()] == 70.0
+
+
 def test_scd2_backfill_is_idempotent(client):
     mid, table_ref, _today, _ws = _setup(client, "dw2")
     client.post(f"{API}/monitors/{mid}/tables/{table_ref}:profile")
