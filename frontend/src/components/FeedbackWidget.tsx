@@ -57,10 +57,10 @@ export default function FeedbackWidget() {
     <>
       <button
         onClick={() => setOpen(true)}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-1.5 rounded-full bg-navy px-4 py-2.5 text-sm font-semibold text-white shadow-lg transition hover:bg-navy-600"
+        className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-1 rounded-full bg-navy px-2.5 py-1.5 text-xs font-medium text-white opacity-80 shadow-md transition hover:opacity-100"
         title="Send feedback about this page"
       >
-        💬 Feedback
+        💬 <span className="hidden sm:inline">Feedback</span>
       </button>
 
       <Modal open={open} onClose={close} title="Send feedback">
