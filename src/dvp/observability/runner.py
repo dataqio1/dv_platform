@@ -17,12 +17,15 @@ from sqlalchemy import select
 
 from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
+from dvp.core.logging import get_logger
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.models import Connection, DQRule, Monitor
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
 from dvp.observability.observability_service import ProfilerService, RuleEvaluationService
 from dvp.observability.service import RuleService, _rule_dict
+
+_log = get_logger("dvp.observability.runner")
 
 _ACTIVE_STATES = {"enabled", "active"}
 
@@ -101,6 +104,7 @@ class MonitorRunner:
             )
             schema = monitor.scope.get("schema") or conn_info["coordinates"].get("schema") or ""
             wm = monitor.watermark_column
+            lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = _freshness_source(monitor)
 
         summary = {
@@ -110,10 +114,21 @@ class MonitorRunner:
             "query_shape": "full_profile" if mode == "full" else "check",
         }
         prof = ProfilerService(self.store, self.secrets)
+        backfill_conn = self._connector(conn_info)  # reused for the SCD2 volume history backfill
         for name in tables:
             fqn = ".".join([p for p in (database, schema, name) if p])
             observation = self._profile(conn_info, database, schema, name, wm, mode, fsource)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
+            # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
+            # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
+            try:
+                prof.backfill_scd2_volume(
+                    ctx, monitor_id, fqn, backfill_conn,
+                    TableRef(database=database, schema=schema, table=name),
+                    lookback_days, connection_id,
+                )
+            except Exception:  # noqa: BLE001
+                _log.warning("scd2_volume_backfill_failed", exc_info=True)
             rcount = 0
             for rd in rule_dicts:
                 if rd["state"] not in _ACTIVE_STATES:

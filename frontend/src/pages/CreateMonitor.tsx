@@ -366,9 +366,10 @@ export default function CreateMonitor() {
       }
 
       // Kick off an initial scan so the dashboard shows the monitor working, then land on the
-      // observability list (fire-and-forget — the list reflects status as the scan completes).
+      // observability list, which shows this monitor as "Processing…" and polls until the scan
+      // lands (fire-and-forget — the backend run is synchronous on its own request).
       api.runMonitor(mon.data.id).catch(() => undefined);
-      nav("/observability");
+      nav("/observability", { state: { scanningMonitorId: mon.data.id } });
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
