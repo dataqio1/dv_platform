@@ -20,11 +20,14 @@ from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
 from dvp.db.models import Connection, DQRule, Metric, Monitor, MonitorRun, RuleResult, TableMetadata
 from dvp.db.session import MetadataStore
+from dvp.core.logging import get_logger
 from dvp.observability import alertpolicy
 from dvp.observability import pillars as P
 from dvp.observability.lineage import LineageService
 from dvp.observability.service import RuleService, _rule_dict
 from dvp.services import audit
+
+_log = get_logger("dvp.observability")
 
 RULE_METRIC_PREFIX = "rule."
 
@@ -515,6 +518,7 @@ class ProfilerService:
             database = monitor.scope.get("database") or coordinates.get("database") or ""
             schema_name = monitor.scope.get("schema") or coordinates.get("schema") or ""
             wm_col, wm_type = monitor.watermark_column, monitor.watermark_type
+            lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = alertpolicy.freshness_source(_effective_policy(s, ctx.group_id, monitor, table_ref))
 
         secret = self.secrets.get(ctx, secret_ref) if (secret_ref and self.secrets) else None
@@ -526,7 +530,167 @@ class ProfilerService:
         observation = observe_table(connector, ref, wm_col, fsource)
         result = self.record_snapshot(ctx, monitor_id, table_ref, observation)
         result["watermark_type"] = wm_type
+        # First-run SCD2 volume backfill: seed ~lookback_days of daily history so the baseline DQ
+        # rules have a baseline immediately (skip the Learning phase). Best-effort — never fail a run.
+        try:
+            self.backfill_scd2_volume(ctx, monitor_id, table_ref, connector, ref,
+                                      lookback_days, connection_id)
+        except Exception:  # noqa: BLE001
+            _log.warning("scd2_volume_backfill_failed", exc_info=True)
         return result
+
+    def backfill_scd2_volume(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
+                             lookback_days, connection_id) -> dict:
+        """Seed ~lookback_days of daily VOLUME history for an SCD2 table so its baseline DQ rules
+        have a baseline immediately (no Learning wait). Writes two dated series as metric
+        observations: `rows/day` (versions that became effective each day) and `active rows` (rows
+        effective as-of each day). The as-of-day count uses active(D)=count(eff_from<=D)-count(
+        eff_to<=D) — exact for end_date mode (the 9999-sentinel design). Best-effort + idempotent:
+        skips if already seeded; a flag-mode table gets only `rows/day` (historical active state
+        can't be reconstructed) and a warning."""
+        from datetime import date as _date
+        from decimal import Decimal
+
+        from dvp.db.models import MetricObservation
+        from dvp.observability.metrics import MetricService
+        from dvp.services.table_metadata import (
+            TableMetadataService, scd2_active_predicate, scd2_day_expr, scd2_today_expr,
+        )
+
+        meta = TableMetadataService(self.store).resolve(ctx, table_ref)
+        if meta.get("load_pattern") != "scd2":
+            return {"backfilled": 0, "reason": "not scd2"}
+        eff_from = meta.get("effective_from_column")
+        if not eff_from:
+            return {"backfilled": 0, "reason": "no effective_from_column"}
+        eff_to = meta.get("effective_to_column")
+        cfg = (meta.get("config") or {}).get("scd2", {}) or {}
+        mode = cfg.get("active_mode") or (
+            "flag" if meta.get("current_flag_column") else ("end_date" if eff_to else None)
+        )
+        end_date_mode = mode == "end_date" and bool(eff_to)
+
+        dialect = getattr(connector, "dialect", "sqlite")
+        table_sql = connector.sql_ref(ref) if hasattr(connector, "sql_ref") else ref.fqn()
+        day_from = scd2_day_expr(dialect, eff_from)
+        lookback = int(lookback_days or 30)
+        today = utcnow().date()
+        window_start = today - timedelta(days=lookback - 1)  # exactly `lookback` days ending today
+        ws = window_start.isoformat()
+
+        msvc = MetricService(self.store, self.secrets)
+        short = table_ref.split(".")[-1]
+        existing = {md["name"]: md for md in msvc.list(ctx, monitor_id=monitor_id)}
+        dev_cfg = {"aggregate": "avg", "window": {"observations": 30}, "direction": "both",
+                   "tolerance_pct": 25}
+
+        def ensure_metric(name: str, query: str, description: str) -> dict:
+            md = existing.get(name)
+            if md:
+                return md
+            md = msvc.create(ctx, name=name, source_type="sql", connection_id=connection_id,
+                             source_config={"query": query, "value_column": "v"},
+                             monitor_id=monitor_id, description=description)
+            msvc.add_rule(ctx, md["id"], name=f"{name} deviation", type="deviation",
+                          config=dev_cfg, severity="warn", origin="system")
+            return md
+
+        today_sql = scd2_today_expr(dialect)
+        new_metric = ensure_metric(
+            f"{short} rows/day",
+            f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {day_from} = {today_sql}",
+            f"New SCD2 versions that became effective each day for {table_ref}.",
+        )
+        active_metric = None
+        if end_date_mode:
+            pred = scd2_active_predicate(meta)
+            if pred:
+                active_metric = ensure_metric(
+                    f"{short} active rows",
+                    f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {pred}",
+                    f"Rows effective (active) as-of now for {table_ref}.",
+                )
+
+        # Idempotency gate: skip if this metric was already backfilled (don't double-seed; a live
+        # "today" point from the metric engine must NOT block us — hence the backfill-specific run_id).
+        with self.store.session(ctx) as s:
+            seeded = s.scalar(
+                select(func.count(MetricObservation.id)).where(
+                    MetricObservation.metric_def_id == new_metric["id"],
+                    MetricObservation.group_id == ctx.group_id,
+                    MetricObservation.run_id.like("scd2-backfill:%"),
+                )
+            )
+        if seeded:
+            return {"backfilled": 0, "reason": "already seeded"}
+
+        def rows(sql: str):
+            try:
+                return connector.execute(sql).rows
+            except Exception:  # noqa: BLE001 — a query failure skips the series, never the run
+                _log.warning("scd2_backfill_query_failed", exc_info=True)
+                return None
+
+        def to_day(v) -> str | None:  # noqa: ANN001
+            if v is None:
+                return None
+            if isinstance(v, datetime):
+                return v.date().isoformat()
+            if isinstance(v, _date):
+                return v.isoformat()
+            return str(v)[:10]  # e.g. "2026-01-15 00:00:00" -> "2026-01-15"
+
+        starts: dict[str, int] = {}
+        for r in rows(f'SELECT {day_from} AS d, COUNT(*) AS v FROM {table_sql} '
+                      f'WHERE "{eff_from}" >= \'{ws}\' GROUP BY {day_from}') or []:
+            d = to_day(r[0])
+            if d:
+                starts[d] = int(r[1] or 0)
+
+        ends: dict[str, int] = {}
+        baseline_starts = baseline_ends = 0
+        if active_metric is not None:
+            day_to = scd2_day_expr(dialect, eff_to)
+            tomorrow = (today + timedelta(days=1)).isoformat()
+            for r in rows(f'SELECT {day_to} AS d, COUNT(*) AS v FROM {table_sql} '
+                          f'WHERE "{eff_to}" >= \'{ws}\' AND "{eff_to}" < \'{tomorrow}\' '
+                          f'GROUP BY {day_to}') or []:
+                d = to_day(r[0])
+                if d:
+                    ends[d] = int(r[1] or 0)
+            bs = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_from}" < \'{ws}\'')
+            be = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_to}" < \'{ws}\'')
+            baseline_starts = int((bs[0][0] if bs else 0) or 0)
+            baseline_ends = int((be[0][0] if be else 0) or 0)
+
+        cum_s, cum_e = baseline_starts, baseline_ends
+        written = 0
+        with self.store.session(ctx) as s:
+            for i in range(lookback):
+                day = window_start + timedelta(days=i)
+                ds = day.isoformat()
+                cum_s += starts.get(ds, 0)
+                captured = datetime(day.year, day.month, day.day, tzinfo=UTC)
+                s.add(MetricObservation(
+                    org_id=ctx.org_id, group_id=ctx.group_id, metric_def_id=new_metric["id"],
+                    value=Decimal(starts.get(ds, 0)), captured_at=captured, business_date=day,
+                    run_id=f"scd2-backfill:{ds}", status="pass",
+                    source_ref={"backfill": True}, detail={},
+                ))
+                written += 1
+                if active_metric is not None:
+                    cum_e += ends.get(ds, 0)
+                    s.add(MetricObservation(
+                        org_id=ctx.org_id, group_id=ctx.group_id, metric_def_id=active_metric["id"],
+                        value=Decimal(max(cum_s - cum_e, 0)), captured_at=captured, business_date=day,
+                        run_id=f"scd2-backfill:{ds}", status="pass",
+                        source_ref={"backfill": True}, detail={},
+                    ))
+                    written += 1
+        return {
+            "backfilled": written, "end_date_mode": end_date_mode,
+            "metrics": [new_metric["name"]] + ([active_metric["name"]] if active_metric else []),
+        }
 
     # ----- helpers -----
     @staticmethod
