@@ -97,6 +97,28 @@ def metadata_presets() -> dict:
     return {"roles": list(METADATA_ROLES), "presets": METADATA_PRESETS}
 
 
+def scd2_day_expr(dialect: str, col: str) -> str:
+    """SQL that truncates a timestamp/date column to a calendar day, per dialect — for grouping an
+    SCD2 effective_from/effective_to into daily buckets when backfilling volume history."""
+    d = (dialect or "").lower()
+    q = f'"{col}"'
+    if d == "oracle":
+        return f"TRUNC({q})"
+    if d == "snowflake":
+        return f"CAST({q} AS DATE)"
+    return f"DATE({q})"  # sqlite / local / default
+
+
+def scd2_today_expr(dialect: str) -> str:
+    """SQL for 'today' (date, no time) per dialect — used by the going-forward 'rows/day' metric."""
+    d = (dialect or "").lower()
+    if d == "oracle":
+        return "TRUNC(SYSDATE)"
+    if d == "snowflake":
+        return "CURRENT_DATE"
+    return "DATE('now')"  # sqlite / local / default
+
+
 def _sql_lit(v: object) -> str:
     if v is None:
         return "NULL"
