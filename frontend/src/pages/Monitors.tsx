@@ -209,7 +209,7 @@ export default function Monitors() {
       </div>
 
       <Tabs
-        tabs={[{ key: "monitors", label: "Monitors" }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
+        tabs={[{ key: "monitors", label: "Monitors", count: kTotal }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
         active="monitors"
         onChange={(k) => k === "incidents" && nav("/incidents")}
       />
