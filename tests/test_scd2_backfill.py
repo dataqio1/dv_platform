@@ -113,6 +113,10 @@ def test_scd2_backfill_seeds_both_volume_series(client):
     assert len(vol["points"]) >= LOOKBACK - 1
     # Volume pillar = total rows as-of the day (all versions), continuous with the live COUNT(*).
     assert vol["points"][-1]["value"] == 70.0
+    # The companion "daily load" series (rows/day) is returned first-class on the volume pillar —
+    # the frontend charts it as the second volume chart (no fragile metric-name matching).
+    assert vol["daily"] is not None and len(vol["daily"]) >= LOOKBACK  # 30 backfilled (+ live runs)
+    assert {p["value"] for p in vol["daily"]} == {2.0}  # 2 new rows every day
 
 
 def test_scd2_backfill_runs_on_monitor_run(client):

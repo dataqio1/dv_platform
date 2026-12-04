@@ -266,30 +266,21 @@ export default function TableObservability() {
         // Load history for every configured pillar up front → charts show by default.
         const configured = r.data.pillars.filter((p) => p.configured);
         if (configured.length && !focus) setFocus(configured[0].pillar);
+        setDailyVol(null);
         Promise.all(
           configured.map((p) =>
             api
               .pillarHistory(monitorId, tableRef, p.pillar, effectiveDays)
-              .then((h) => [p.pillar, h.data.points] as const)
+              .then((h) => {
+                // Volume carries a companion "daily load" series (rows/day) from the backend.
+                if (p.pillar === "volume") setDailyVol(h.data.daily ?? []);
+                return [p.pillar, h.data.points] as const;
+              })
               .catch(() => [p.pillar, [] as HistoryPoint[]] as const)
           )
         ).then((pairs) => setHistories(Object.fromEntries(pairs)));
       })
       .catch((e) => setErr(e.message));
-    // "Daily load volume": the SCD2 rows/day metric (seeded by the backfill, grows per run). Find it
-    // by name for this table, then chart its observations next to the total-volume pillar.
-    const shortName = tableRef.split(".").pop() ?? tableRef;
-    setDailyVol(null);
-    api.listMetrics({ monitorId }).then(async (r) => {
-      const md = r.data.find((m) => m.name === `${shortName} rows/day`);
-      if (!md) return;
-      const obs = await api.metricObservations(md.id);
-      const pts: HistoryPoint[] = obs.data
-        .filter((o) => !o.excluded && o.value != null && (o.captured_at || o.business_date))
-        .map((o) => ({ id: o.id, ts: (o.captured_at ?? o.business_date) as string, value: Number(o.value) }))
-        .sort((a, b) => a.ts.localeCompare(b.ts));
-      setDailyVol(pts);
-    }).catch(() => undefined);
     api.tableColumns(monitorId, tableRef).then((r) => {
       setColumns(r.data);
       if (r.data.length) loadColumnHistory(r.data[0].column); // auto-select first column

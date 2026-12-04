@@ -918,6 +918,13 @@ class TableObservabilityService:
                 points = _history_points_with_band(chron, values)
             anomalies = sum(1 for p in points if p.get("anomaly"))
             latest = points[-1] if points else {}
+            # Volume has a companion "daily load" series (the SCD2 rows/day metric) — the chart shows
+            # both total and daily. Looked up server-side so the frontend needn't know the metric name.
+            daily = (
+                self._daily_load_points(s, ctx, monitor_id, table_ref, since_days, limit)
+                if pil == P.Pillar.VOLUME
+                else None
+            )
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,
@@ -925,6 +932,7 @@ class TableObservabilityService:
                 "metric": metric_name,
                 "load_type": getattr(mon, "load_type", "incremental"),
                 "points": points,
+                "daily": daily,
                 "anomaly_count": anomalies,
                 # the currently-expected band (for the "baseline" overlay + headline)
                 "baseline": {
@@ -933,6 +941,38 @@ class TableObservabilityService:
                     "hi": latest.get("hi"),
                 },
             }
+
+    def _daily_load_points(self, s, ctx, monitor_id, table_ref, since_days, limit):  # noqa: ANN001
+        """The SCD2 `rows/day` metric observations as chart points — the daily-load companion to the
+        total-volume pillar. The metric is created by the backfill with a known name, so this is a
+        reliable server-side lookup (not a fragile client guess). Returns None when it doesn't exist."""
+        from dvp.db.models import MetricDefinition, MetricObservation
+
+        name = f"{table_ref.split('.')[-1]} rows/day"
+        md = s.scalar(
+            select(MetricDefinition).where(
+                MetricDefinition.group_id == ctx.group_id,
+                MetricDefinition.monitor_id == monitor_id,
+                MetricDefinition.name == name,
+            )
+        )
+        if md is None:
+            return None
+        q = select(MetricObservation).where(
+            MetricObservation.metric_def_id == md.id,
+            MetricObservation.group_id == ctx.group_id,
+            MetricObservation.excluded == False,  # noqa: E712
+        )
+        if since_days:
+            q = q.where(MetricObservation.captured_at >= utcnow() - timedelta(days=int(since_days)))
+        obs = s.scalars(q.order_by(MetricObservation.captured_at.asc()).limit(limit)).all()
+        return [
+            {"id": o.id,
+             "ts": (o.captured_at or o.business_date).isoformat(),
+             "value": float(o.value)}
+            for o in obs
+            if o.value is not None and (o.captured_at or o.business_date)
+        ]
 
     def get_table_columns(self, ctx: TenantContext, monitor_id: str, table_ref: str) -> list[dict]:
         ctx.require(Permission.READ)
