@@ -664,12 +664,15 @@ class ProfilerService:
             baseline_ends = int((be[0][0] if be else 0) or 0)
 
         cum_s, cum_e = baseline_starts, baseline_ends
+        last_load = window_start  # most recent load day ≤ D, for the freshness-lag reconstruction
         written = 0
         with self.store.session(ctx) as s:
             for i in range(lookback):
                 day = window_start + timedelta(days=i)
                 ds = day.isoformat()
                 cum_s += starts.get(ds, 0)
+                if starts.get(ds, 0) > 0:
+                    last_load = day
                 captured = datetime(day.year, day.month, day.day, tzinfo=UTC)
                 s.add(MetricObservation(
                     org_id=ctx.org_id, group_id=ctx.group_id, metric_def_id=new_metric["id"],
@@ -686,6 +689,16 @@ class ProfilerService:
                         run_id=f"scd2-backfill:{ds}", status="pass",
                         source_ref={"backfill": True}, detail={},
                     ))
+                    written += 1
+                # Also seed the VOLUME + FRESHNESS *pillar* charts (one Metric row/day) so the pillar
+                # history shows ~lookback days, not just today. The live run records TODAY's point, so
+                # backfill only the PAST days here to avoid a duplicate. Volume = total rows as-of the
+                # day (cum_s — all versions, matching the live COUNT(*)); freshness lag = days since the
+                # most recent load ≤ that day (≈0 for a table loaded daily).
+                if day < today:
+                    self._metric(s, ctx, captured, table_ref, monitor_id, P.M_VOLUME_ROWS, float(cum_s))
+                    lag = float((day - last_load).days * 86400)
+                    self._metric(s, ctx, captured, table_ref, monitor_id, P.M_FRESHNESS_LAG, lag)
                     written += 1
         return {
             "backfilled": written, "end_date_mode": end_date_mode,
