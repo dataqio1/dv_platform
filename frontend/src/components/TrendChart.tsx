@@ -22,6 +22,7 @@ export function TrendChart({
   band = false,
   sparkline = false,
   thresholds = [],
+  format = "number",
 }: {
   points: HistoryPoint[];
   color?: string;
@@ -29,6 +30,7 @@ export function TrendChart({
   band?: boolean; // overlay the expected baseline band + mark anomalies
   sparkline?: boolean; // minimal: no axes/grid/tooltip — for inline cards
   thresholds?: { value: number; label?: string; color?: string }[]; // horizontal reference lines
+  format?: "number" | "duration"; // "duration" renders seconds as 6h / 2d (freshness lag)
 }) {
   if (points.length === 0)
     return (
@@ -66,6 +68,18 @@ export function TrendChart({
     if (a >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
     return `${Math.round(n)}`;
   };
+  // Freshness lag etc. are durations in seconds — render them as 45s / 6h / 2d, not "2.0M".
+  const fmtDuration = (n: number) => {
+    const a = Math.abs(n);
+    if (a < 90) return `${Math.round(a)}s`;
+    const m = a / 60;
+    if (m < 90) return `${Math.round(m)}m`;
+    const h = m / 60;
+    if (h < 36) return `${Math.round(h)}h`;
+    const d = h / 24;
+    return d < 10 ? `${d.toFixed(1)}d` : `${Math.round(d)}d`;
+  };
+  const fmtVal = format === "duration" ? fmtDuration : fmtNum;
   return (
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={data} margin={sparkline ? { top: 2, right: 2, bottom: 0, left: 2 } : { top: 8, right: 12, bottom: 0, left: 0 }}>
@@ -77,9 +91,9 @@ export function TrendChart({
         </defs>
         {!sparkline && <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" />}
         {!sparkline && <XAxis dataKey="ts" tick={{ fontSize: 11 }} stroke="#94a3b8" />}
-        {!sparkline && <YAxis domain={domain} tickFormatter={fmtNum} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />}
+        {!sparkline && <YAxis domain={domain} tickFormatter={fmtVal} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />}
         {sparkline && <YAxis domain={domain} hide />}
-        {!sparkline && <Tooltip />}
+        {!sparkline && <Tooltip formatter={(v: number | string) => fmtVal(Number(v))} />}
         {!sparkline && thresholds.map((t, i) => (
           <ReferenceLine
             key={i}

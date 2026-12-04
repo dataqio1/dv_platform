@@ -236,15 +236,24 @@ function windowDelta(series: HistoryPoint[]): number | null {
   return series[series.length - 1].value - series[0].value;
 }
 // A small ↑/↓ delta. higherIsBad flips the color (null rate up = bad; distinct up = neutral).
-function DeltaArrow({ delta, suffix = "", higherIsBad }: { delta: number | null; suffix?: string; higherIsBad?: boolean }) {
+// Seconds → "6h" / "2d" for a duration delta (freshness lag), so it isn't shown as raw seconds.
+function fmtDur(s: number): string {
+  if (s < 90) return `${Math.round(s)}s`;
+  const m = s / 60;
+  if (m < 90) return `${Math.round(m)}m`;
+  const h = m / 60;
+  if (h < 36) return `${Math.round(h)}h`;
+  const d = h / 24;
+  return d < 10 ? `${d.toFixed(1)}d` : `${Math.round(d)}d`;
+}
+function DeltaArrow({ delta, suffix = "", higherIsBad, format }: { delta: number | null; suffix?: string; higherIsBad?: boolean; format?: "duration" }) {
   if (delta == null || Math.abs(delta) < 0.05) return null;
   const up = delta > 0;
   const tone = higherIsBad == null ? "text-slate-400" : up === higherIsBad ? "text-rose-500" : "text-emerald-500";
   return (
     <span className={`ml-1 whitespace-nowrap text-[10px] font-medium ${tone}`}>
       {up ? "↑" : "↓"}
-      {Math.abs(delta).toFixed(1)}
-      {suffix}
+      {format === "duration" ? fmtDur(Math.abs(delta)) : `${Math.abs(delta).toFixed(1)}${suffix}`}
     </span>
   );
 }
@@ -423,7 +432,7 @@ export default function TableObservability() {
   // "Daily load volume" — the SCD2 rows/day metric, charted alongside the total-volume pillar.
   const [dailyVol, setDailyVol] = useState<HistoryPoint[] | null>(null);
   // A chart the user clicked to view enlarged (title + series).
-  const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean } | null>(null);
+  const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean; format?: "number" | "duration" } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [columns, setColumns] = useState<ColumnStat[] | null>(null);
   const [activeCol, setActiveCol] = useState<string | null>(null);
@@ -862,7 +871,7 @@ export default function TableObservability() {
             <div className="flex items-center gap-3">
               <span className="flex items-center text-xs text-slate-400">
                 {focusCard.headline}
-                <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} />
+                <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} format={focusCard.pillar === "freshness" ? "duration" : undefined} />
               </span>
               <div className="flex gap-1">
                 {(
@@ -893,6 +902,7 @@ export default function TableObservability() {
                   points: histories[focusCard.pillar] ?? [],
                   color: PILLAR_COLOR[focusCard.pillar],
                   band: focusCard.pillar === "volume",
+                  format: focusCard.pillar === "freshness" ? "duration" : "number",
                 })}
                 className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
                 title="Enlarge chart"
@@ -920,6 +930,7 @@ export default function TableObservability() {
               points: histories[focusCard.pillar] ?? [],
               color: PILLAR_COLOR[focusCard.pillar],
               band: focusCard.pillar === "volume",
+              format: focusCard.pillar === "freshness" ? "duration" : "number",
             })}
             className="cursor-zoom-in"
             title="Click to enlarge"
@@ -930,6 +941,7 @@ export default function TableObservability() {
               height={220}
               band={focusCard.pillar === "volume" || (histories[focusCard.pillar] ?? []).some((p) => p.lo != null && p.hi != null)}
               thresholds={focusCard.pillar === "quality" ? QUALITY_THRESHOLDS : []}
+              format={focusCard.pillar === "freshness" ? "duration" : "number"}
             />
           </div>
           {focusCard.pillar === "volume" && (
@@ -1278,7 +1290,7 @@ export default function TableObservability() {
       {/* Enlarged chart view (click any chart to open). */}
       <Modal open={!!enlarged} onClose={() => setEnlarged(null)} wide title={enlarged?.title ?? "Chart"}>
         {enlarged && (
-          <TrendChart points={enlarged.points} color={enlarged.color} band={enlarged.band} height={440} />
+          <TrendChart points={enlarged.points} color={enlarged.color} band={enlarged.band} height={440} format={enlarged.format} />
         )}
       </Modal>
     </div>
