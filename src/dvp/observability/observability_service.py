@@ -1155,6 +1155,21 @@ class TableObservabilityService:
                 if pil == P.Pillar.VOLUME
                 else None
             )
+            # Freshness: the actual completed-load timestamps (epoch seconds) → the frontend charts
+            # the load TIME-OF-DAY ("loaded at 05:15"), the natural view for a scheduled batch.
+            load_times = (
+                [
+                    {"ts": ts.isoformat(), "value": float(v)}
+                    for _id, ts, v, _t in reversed(
+                        self._metric_rows(
+                            s, ctx, monitor_id, table_ref, P.M_FRESHNESS_LAST_LOAD, limit, since_days=since_days
+                        )
+                    )
+                    if v is not None
+                ]
+                if pil == P.Pillar.FRESHNESS
+                else None
+            )
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,
@@ -1163,6 +1178,7 @@ class TableObservabilityService:
                 "load_type": getattr(mon, "load_type", "incremental"),
                 "points": points,
                 "daily": daily,
+                "load_times": load_times,
                 "anomaly_count": anomalies,
                 # the currently-expected band (for the "baseline" overlay + headline)
                 "baseline": {

@@ -92,3 +92,5 @@ def test_batch_control_freshness_and_cadence(client):
     # Freshness history is seeded from the real completed-load times — not a single point.
     hist = client.get(f"{API}/monitors/{mid}/tables/DW.GOLD.CLAIMS/pillars/freshness/history").json()["data"]
     assert len(hist["points"]) >= 2, hist  # backfilled per-load staleness + the live point
+    # Companion load-time series (for the "load time-of-day" chart) carries the completed-load times.
+    assert hist["load_times"] and len(hist["load_times"]) >= 2, hist

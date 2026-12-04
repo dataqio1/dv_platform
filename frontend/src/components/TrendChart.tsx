@@ -30,7 +30,7 @@ export function TrendChart({
   band?: boolean; // overlay the expected baseline band + mark anomalies
   sparkline?: boolean; // minimal: no axes/grid/tooltip — for inline cards
   thresholds?: { value: number; label?: string; color?: string }[]; // horizontal reference lines
-  format?: "number" | "duration"; // "duration" renders seconds as 6h / 2d (freshness lag)
+  format?: "number" | "duration" | "clock"; // duration: seconds→6h/2d · clock: hours-of-day→HH:MM
 }) {
   if (points.length === 0)
     return (
@@ -79,7 +79,14 @@ export function TrendChart({
     const d = h / 24;
     return d < 10 ? `${d.toFixed(1)}d` : `${Math.round(d)}d`;
   };
-  const fmtVal = format === "duration" ? fmtDuration : fmtNum;
+  // Hours-of-day (e.g. 5.25) → "05:15" — for the freshness "load time-of-day" chart.
+  const fmtClock = (n: number) => {
+    let hh = Math.floor(n);
+    let mm = Math.round((n - hh) * 60);
+    if (mm === 60) { hh += 1; mm = 0; }
+    return `${String(((hh % 24) + 24) % 24).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  };
+  const fmtVal = format === "duration" ? fmtDuration : format === "clock" ? fmtClock : fmtNum;
   return (
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={data} margin={sparkline ? { top: 2, right: 2, bottom: 0, left: 2 } : { top: 8, right: 12, bottom: 0, left: 0 }}>
