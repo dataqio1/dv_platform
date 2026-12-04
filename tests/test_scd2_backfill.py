@@ -106,6 +106,13 @@ def test_scd2_backfill_seeds_both_volume_series(client):
     assert run["observations"], run
     assert "learning" not in {o["status"] for o in run["observations"]}
 
+    # The VOLUME + FRESHNESS *pillar* charts (what the table page shows) now reflect the backfilled
+    # history — ~30 days, not 1. (Regression: the backfill used to seed only the metrics engine.)
+    vol = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/volume/history").json()["data"]
+    assert len(vol["points"]) >= LOOKBACK - 1
+    fresh = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/freshness/history").json()["data"]
+    assert len(fresh["points"]) >= LOOKBACK - 1
+
 
 def test_scd2_backfill_runs_on_monitor_run(client):
     # The create flow kicks off a full monitor run (:run), NOT the :profile endpoint — assert the
