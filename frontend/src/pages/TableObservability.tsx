@@ -235,6 +235,17 @@ function windowDelta(series: HistoryPoint[]): number | null {
   if (series.length < 2) return null;
   return series[series.length - 1].value - series[0].value;
 }
+
+// Each completed load → a point at its clock time-of-day (05:15 → 5.25), read from the timestamp's
+// time portion so it shows the load time exactly as recorded (no Date/timezone surprises).
+function loadTimeOfDayPoints(loads?: { ts: string; value: number }[] | null): HistoryPoint[] {
+  if (!loads) return [];
+  return loads.map((l) => {
+    const m = l.ts.match(/T(\d{2}):(\d{2})/);
+    const hod = m ? Number(m[1]) + Number(m[2]) / 60 : 0;
+    return { ts: l.ts, value: Math.round(hod * 100) / 100 };
+  });
+}
 // A small ↑/↓ delta. higherIsBad flips the color (null rate up = bad; distinct up = neutral).
 // Seconds → "6h" / "2d" for a duration delta (freshness lag), so it isn't shown as raw seconds.
 function fmtDur(s: number): string {
@@ -431,8 +442,10 @@ export default function TableObservability() {
   const [histories, setHistories] = useState<Record<string, HistoryPoint[]>>({});
   // "Daily load volume" — the SCD2 rows/day metric, charted alongside the total-volume pillar.
   const [dailyVol, setDailyVol] = useState<HistoryPoint[] | null>(null);
+  // Freshness as "load time-of-day": each completed load plotted at its clock time (loaded at 05:15).
+  const [freshLoads, setFreshLoads] = useState<HistoryPoint[] | null>(null);
   // A chart the user clicked to view enlarged (title + series).
-  const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean; format?: "number" | "duration" } | null>(null);
+  const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean; format?: "number" | "duration" | "clock" } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [columns, setColumns] = useState<ColumnStat[] | null>(null);
   const [activeCol, setActiveCol] = useState<string | null>(null);
@@ -482,6 +495,7 @@ export default function TableObservability() {
         const configured = r.data.pillars.filter((p) => p.configured);
         if (configured.length && !focus) setFocus(configured[0].pillar);
         setDailyVol(null);
+        setFreshLoads(null);
         Promise.all(
           configured.map((p) =>
             api
@@ -489,6 +503,8 @@ export default function TableObservability() {
               .then((h) => {
                 // Volume carries a companion "daily load" series (rows/day) from the backend.
                 if (p.pillar === "volume") setDailyVol(h.data.daily ?? []);
+                // Freshness: completed-load timestamps → plot each load's time-of-day.
+                if (p.pillar === "freshness") setFreshLoads(loadTimeOfDayPoints(h.data.load_times));
                 return [p.pillar, h.data.points] as const;
               })
               .catch(() => [p.pillar, [] as HistoryPoint[]] as const)
@@ -564,6 +580,10 @@ export default function TableObservability() {
   const openIncidents = incidents.filter((i) => i.status !== "resolved");
   // Default the big chart to the first thing that's wrong, not just the first pillar.
   const focusCard = pillars.find((p) => p.pillar === focus) ?? problems[0] ?? configured[0];
+  // Freshness is charted as "load time-of-day" (when each load finished), not lag.
+  const focusIsFresh = !!focusCard && focusCard.pillar === "freshness";
+  const focusSeries = focusIsFresh ? (freshLoads ?? []) : (focusCard ? histories[focusCard.pillar] ?? [] : []);
+  const focusFormat: "number" | "duration" | "clock" = focusIsFresh ? "clock" : "number";
   const verdict = problems.some((p) => p.status === "critical")
     ? { tone: "critical" as const, icon: "🔴", text: `Action needed — ${problems.length} issue${problems.length > 1 ? "s" : ""}` }
     : problems.length
@@ -748,7 +768,7 @@ export default function TableObservability() {
             key={c.pillar}
             card={c}
             active={focus === c.pillar}
-            points={histories[c.pillar]}
+            points={c.pillar === "freshness" ? (freshLoads ?? []) : histories[c.pillar]}
             onClick={() => {
               if (!c.configured) return;
               setFocus(c.pillar);
@@ -867,11 +887,18 @@ export default function TableObservability() {
                   dashed = health lines (warn 95 · crit 80)
                 </span>
               )}
+              {focusIsFresh && (
+                <span className="ml-2 text-xs font-normal text-slate-400">
+                  each point = when that load finished (clock time) · a late load rises
+                </span>
+              )}
             </h3>
             <div className="flex items-center gap-3">
               <span className="flex items-center text-xs text-slate-400">
                 {focusCard.headline}
-                <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} format={focusCard.pillar === "freshness" ? "duration" : undefined} />
+                {!focusIsFresh && (
+                  <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} />
+                )}
               </span>
               <div className="flex gap-1">
                 {(
@@ -898,11 +925,11 @@ export default function TableObservability() {
               </div>
               <button
                 onClick={() => setEnlarged({
-                  title: focusCard.pillar === "volume" ? "Total volume — all versions" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
-                  points: histories[focusCard.pillar] ?? [],
+                  title: focusCard.pillar === "volume" ? "Total volume — all versions" : focusIsFresh ? "Freshness — load time of day" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
+                  points: focusSeries,
                   color: PILLAR_COLOR[focusCard.pillar],
                   band: focusCard.pillar === "volume",
-                  format: focusCard.pillar === "freshness" ? "duration" : "number",
+                  format: focusFormat,
                 })}
                 className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
                 title="Enlarge chart"
@@ -926,22 +953,22 @@ export default function TableObservability() {
           )}
           <div
             onClick={() => setEnlarged({
-              title: focusCard.pillar === "volume" ? "Total volume — all versions" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
-              points: histories[focusCard.pillar] ?? [],
+              title: focusCard.pillar === "volume" ? "Total volume — all versions" : focusIsFresh ? "Freshness — load time of day" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
+              points: focusSeries,
               color: PILLAR_COLOR[focusCard.pillar],
               band: focusCard.pillar === "volume",
-              format: focusCard.pillar === "freshness" ? "duration" : "number",
+              format: focusFormat,
             })}
             className="cursor-zoom-in"
             title="Click to enlarge"
           >
             <TrendChart
-              points={histories[focusCard.pillar] ?? []}
+              points={focusSeries}
               color={PILLAR_COLOR[focusCard.pillar]}
               height={220}
-              band={focusCard.pillar === "volume" || (histories[focusCard.pillar] ?? []).some((p) => p.lo != null && p.hi != null)}
+              band={!focusIsFresh && (focusCard.pillar === "volume" || (histories[focusCard.pillar] ?? []).some((p) => p.lo != null && p.hi != null))}
               thresholds={focusCard.pillar === "quality" ? QUALITY_THRESHOLDS : []}
-              format={focusCard.pillar === "freshness" ? "duration" : "number"}
+              format={focusFormat}
             />
           </div>
           {focusCard.pillar === "volume" && (

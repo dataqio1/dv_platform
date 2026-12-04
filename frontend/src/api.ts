@@ -324,6 +324,7 @@ export const api = {
     call<{
       points: HistoryPoint[];
       daily?: HistoryPoint[] | null; // volume only: the companion "daily load" series (rows/day)
+      load_times?: { ts: string; value: number }[] | null; // freshness: completed-load timestamps
       metric: string;
       pillar: string;
       load_type?: string;
