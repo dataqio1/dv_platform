@@ -119,6 +119,17 @@ def scd2_today_expr(dialect: str) -> str:
     return "DATE('now')"  # sqlite / local / default
 
 
+def scd2_date_lit(dialect: str, iso: str) -> str:
+    """A date literal that compares safely against a DATE/TIMESTAMP column per dialect. Oracle (and
+    Snowflake) need an ANSI `DATE '…'` literal — a bare 'YYYY-MM-DD' string relies on NLS implicit
+    conversion and can error on Oracle. SQLite has no DATE-literal keyword, so an ISO string is used
+    (it compares correctly lexicographically)."""
+    d = (dialect or "").lower()
+    if d in ("oracle", "snowflake"):
+        return f"DATE '{iso}'"
+    return f"'{iso}'"  # sqlite / local / default
+
+
 def _sql_lit(v: object) -> str:
     if v is None:
         return "NULL"
