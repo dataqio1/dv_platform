@@ -8,7 +8,7 @@ Usage:  PYTHONPATH=src DVP_PROFILE=local .venv/bin/python scripts/generate_bench
         (ROWS must be a multiple of 1000; default 1_000_000)
 
 Creates:
-  Oracle    DATAQ.DQ_BENCH_<n>
+  Oracle    DVP.DQ_BENCH_<n>
   Snowflake DWH_TEST.BENCH.DQ_BENCH_<n>
 """
 
@@ -24,12 +24,12 @@ from dvp.connectors.registry import build_connector
 from dvp.db.models import Connection
 from dvp.services.tenancy import bootstrap_local_tenant, resolve_context
 
-ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"  # oracle-dataq  -> DATAQ
+ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"  # oracle-dvp  -> DVP
 SNOWFLAKE_CONN = "3ba56de1-5484-49a6-8f65-a4a71d39babe"  # snowflake-dwh-test -> DWH_TEST
 
-ORA_TABLE_FQN = "DATAQ.{name}"
-SF_DATABASE = "DATAQ_BENCH"
-SF_TABLE_FQN = "DATAQ_BENCH.PUBLIC.{name}"
+ORA_TABLE_FQN = "DVP.{name}"
+SF_DATABASE = "DVP_BENCH"
+SF_TABLE_FQN = "DVP_BENCH.PUBLIC.{name}"
 
 # Shared deterministic column expressions (id is the only free variable). Kept dialect-neutral
 # where possible; the two CTAS templates below only differ in the row-number source + a couple

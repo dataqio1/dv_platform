@@ -159,10 +159,20 @@ function RecordTable({ rows, extraCols, showExtra }: { rows: DiffRow[]; extraCol
   );
 }
 
-function ValueDiffList({ rows, extraCols, showExtra, systematic }: { rows: DiffRow[]; extraCols: Set<string>; showExtra: boolean; systematic?: Set<string> }) {
+function ValueDiffList({ rows, extraCols, showExtra, systematic, perCol, totalScanned }: { rows: DiffRow[]; extraCols: Set<string>; showExtra: boolean; systematic?: Set<string>; perCol?: Record<string, number>; totalScanned?: number }) {
   const sys = systematic ?? new Set<string>();
   const [onlyDiffCols, setOnlyDiffCols] = useState(false);
+  // Sort by a column: rows that differ ON that column float to the top (stable otherwise), so you
+  // can click a column header and immediately see every row whose values differ there.
+  const [sortCol, setSortCol] = useState<string | null>(null);
   if (rows.length === 0) return <div className="py-6 text-center text-xs text-slate-400">None.</div>;
+
+  const differsOn = (r: DiffRow, col: string) =>
+    (r.cells ?? []).some((c) => c.column === col && c.differs !== false);
+  const displayRows = sortCol
+    ? [...rows].sort((a, b) => Number(differsOn(b, sortCol)) - Number(differsOn(a, sortCol)))
+    : rows;
+  const sortedDiffCount = sortCol ? rows.filter((r) => differsOn(r, sortCol)).length : 0;
 
   const keyCols = Object.keys(rows[0].key);
   // A column is "extra" (not compared) if its cell is flagged compared===false (fallback: in the
@@ -191,6 +201,17 @@ function ValueDiffList({ rows, extraCols, showExtra, systematic }: { rows: DiffR
           only differing columns ({comparedCols.length} shown)
         </label>
       </div>
+      {sortCol && (
+        <div className="flex items-center gap-2 rounded-lg bg-teal-50 px-3 py-1.5 text-xs text-teal-800">
+          <span>
+            Sorted by <span className="font-mono font-semibold">{sortCol}</span> —{" "}
+            <span className="font-semibold">{sortedDiffCount.toLocaleString()}</span> of {rows.length.toLocaleString()} shown rows differ on this column (at top).
+          </span>
+          <button type="button" onClick={() => setSortCol(null)} className="ml-auto font-medium underline hover:text-teal-900">
+            clear
+          </button>
+        </div>
+      )}
       <div className="overflow-x-auto rounded-lg border border-slate-200">
         <table className="min-w-full border-collapse text-xs">
           <thead>
@@ -200,21 +221,52 @@ function ValueDiffList({ rows, extraCols, showExtra, systematic }: { rows: DiffR
                   {k}
                 </th>
               ))}
-              {valCols.map((c) => (
-                <th key={c} className={`whitespace-nowrap border-b border-slate-200 px-2 py-1.5 text-left font-medium ${sys.has(c) ? "bg-rose-50 text-rose-700" : extraSet.has(c) ? "bg-slate-100/70 text-slate-400" : "text-slate-500"}`}>
-                  {sys.has(c) && <span className="mr-1" title="systematic difference">🔴</span>}{c}
-                  {sys.has(c) && <span className="ml-1 rounded bg-rose-100 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-rose-700">~100% diff</span>}
-                  {!sys.has(c) && extraSet.has(c) && <span className="ml-1 rounded bg-slate-200 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-slate-500">not compared</span>}
-                </th>
-              ))}
+              {valCols.map((c) => {
+                const isExtra = extraSet.has(c);
+                const isSys = sys.has(c);
+                const diffCount = perCol?.[c];
+                // x/y badge: x = records that differ in this column, y = total records scanned.
+                // Only on compared columns (an "extra"/context column is never judged a diff).
+                const showRatio = !isExtra && totalScanned != null && totalScanned > 0 && diffCount != null;
+                const sortable = !isExtra;
+                const active = sortCol === c;
+                return (
+                  <th key={c} className={`whitespace-nowrap border-b border-slate-200 px-2 py-1.5 text-left font-medium ${active ? "bg-teal-50 text-teal-800" : isSys ? "bg-rose-50 text-rose-700" : isExtra ? "bg-slate-100/70 text-slate-400" : "text-slate-500"}`}>
+                    {sortable ? (
+                      <button
+                        type="button"
+                        onClick={() => setSortCol(active ? null : c)}
+                        className="inline-flex items-center gap-1 hover:text-teal-700"
+                        title={active ? "Click to clear sort" : "Sort — bring rows that differ on this column to the top"}
+                      >
+                        {isSys && <span className="mr-0.5" title="systematic difference">🔴</span>}{c}
+                        <span className={active ? "text-teal-600" : "text-slate-300"}>{active ? "▲" : "↕"}</span>
+                      </button>
+                    ) : (
+                      <>{isSys && <span className="mr-1" title="systematic difference">🔴</span>}{c}</>
+                    )}
+                    {showRatio && (
+                      <span
+                        className="ml-1 rounded bg-amber-100 px-1 py-px text-[9px] font-semibold tabular-nums text-amber-700"
+                        title={`${diffCount!.toLocaleString()} of ${totalScanned!.toLocaleString()} records scanned differ in this column`}
+                      >
+                        {diffCount!.toLocaleString()}/{totalScanned!.toLocaleString()}
+                      </span>
+                    )}
+                    {isSys && <span className="ml-1 rounded bg-rose-100 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-rose-700">~100% diff</span>}
+                    {!isSys && isExtra && <span className="ml-1 rounded bg-slate-200 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-slate-500">not compared</span>}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
-            {rows.map((d, i) => {
+            {displayRows.map((d, i) => {
               const byCol: Record<string, { src: unknown; dst: unknown; differs?: boolean }> = {};
               (d.cells ?? []).forEach((c) => (byCol[c.column] = c));
+              const rowDiffersOnSort = sortCol ? differsOn(d, sortCol) : false;
               return (
-                <tr key={i} className="odd:bg-white even:bg-slate-50/40">
+                <tr key={i} className={`odd:bg-white even:bg-slate-50/40 ${sortCol && !rowDiffersOnSort ? "opacity-50" : ""}`}>
                   {keyCols.map((k) => (
                     <td key={k} className="sticky left-0 z-10 border-r border-slate-200 bg-inherit px-2 py-1 font-mono font-medium text-slate-700">
                       {String(d.key[k])}
@@ -466,7 +518,9 @@ function DataView({ s, jobId }: { s: Record<string, number>; jobId: string }) {
         {rows === null ? (
           <Spinner />
         ) : tab === "value_difference" ? (
-          <ValueDiffList rows={rows} extraCols={extraCols} showExtra={showExtra} systematic={systematicCols} />
+          <ValueDiffList rows={rows} extraCols={extraCols} showExtra={showExtra} systematic={systematicCols}
+            perCol={(s as Record<string, unknown>).per_column_mismatch as Record<string, number> | undefined}
+            totalScanned={recordsCompared} />
         ) : tab === "ambiguous" ? (
           rows.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-400">None.</div>

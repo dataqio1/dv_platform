@@ -2,7 +2,7 @@
 FileConnector supports, exercised end-to-end (no mocks) against real files on disk.
 
 The fixtures are produced by scripts/gen_file_scenarios.py (the same tree seeded to
-s3://dataq-testing-data/observability/), so these tests validate exactly what the S3
+s3://dvp-testing-data/observability/), so these tests validate exactly what the S3
 monitors see. Formats: csv, tsv, ndjson, json (array), json (records), parquet. Layouts:
 single file, folder of part-files (unioned), scan-prefix discovery. Plus marker/hidden
 skipping, type inference, null-rate quality, and file-arrival freshness.

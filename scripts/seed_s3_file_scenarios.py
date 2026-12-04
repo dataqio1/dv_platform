@@ -10,7 +10,7 @@ Usage::
     # dry run — show what would upload, touch nothing
     python scripts/seed_s3_file_scenarios.py --dry-run
 
-    # seed the default bucket/prefix (s3://dataq-testing-data/observability/)
+    # seed the default bucket/prefix (s3://dvp-testing-data/observability/)
     python scripts/seed_s3_file_scenarios.py
 
     python scripts/seed_s3_file_scenarios.py --bucket my-bucket --prefix my/prefix
@@ -25,7 +25,7 @@ import mimetypes
 import os
 import tempfile
 
-DEFAULT_BUCKET = "dataq-testing-data"
+DEFAULT_BUCKET = "dvp-testing-data"
 DEFAULT_PREFIX = "observability"
 
 

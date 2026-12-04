@@ -1,6 +1,6 @@
 """Functional test (real API, real Oracle+Snowflake, NO mocks) for the systematic-column guard.
 
-Scenario: Oracle DATAQ.DQ_BENCH_10M  vs  Snowflake DQ_BENCH_10M_SYS (UPDATED_DT shifted on EVERY
+Scenario: Oracle DVP.DQ_BENCH_10M  vs  Snowflake DQ_BENCH_10M_SYS (UPDATED_DT shifted on EVERY
 row → one 100%-systematic column; all other columns identical). Filtered to ID<=50000 for speed.
 
   A. default run        -> status 'needs_decision', decision_required.columns == ['UPDATED_DT']
@@ -33,8 +33,8 @@ def main():
     # create the test case
     job=req("POST","/compares",{
         "kind":"data","name":"TEST systematic-column guard","project_id":PROJECT,
-        "source":{"connection_id":ORA,"schema":"DATAQ","table":"DQ_BENCH_10M","filter":FILTER},
-        "target":{"connection_id":SF,"database":"DATAQ_BENCH","schema":"PUBLIC","table":"DQ_BENCH_10M_SYS","filter":FILTER},
+        "source":{"connection_id":ORA,"schema":"DVP","table":"DQ_BENCH_10M","filter":FILTER},
+        "target":{"connection_id":SF,"database":"DVP_BENCH","schema":"PUBLIC","table":"DQ_BENCH_10M_SYS","filter":FILTER},
         "options":{"key":["ID"]},
     })
     jid=job["id"]; print(f"created job {jid[:8]}")

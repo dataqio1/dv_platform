@@ -7,9 +7,9 @@ Oracle STANDARD_HASH == Snowflake SHA2). Then we derive Snowflake diff variants 
 few columns on a subset of rows — these are the "variations" used for performance metrics.
 
 Creates:
-  Oracle     DATAQ.DQ_BENCH_<n>                         (clean source of truth)
-  Snowflake  DATAQ_BENCH.PUBLIC.DQ_BENCH_<n>            (identical base)
-  Snowflake  DATAQ_BENCH.PUBLIC.DQ_BENCH_<n>_D01/_D05/_D10/_C10   (1/5/10% scattered, 10% clustered)
+  Oracle     DVP.DQ_BENCH_<n>                         (clean source of truth)
+  Snowflake  DVP_BENCH.PUBLIC.DQ_BENCH_<n>            (identical base)
+  Snowflake  DVP_BENCH.PUBLIC.DQ_BENCH_<n>_D01/_D05/_D10/_C10   (1/5/10% scattered, 10% clustered)
 
 Usage:  PYTHONPATH=src DVP_PROFILE=local .venv/bin/python scripts/generate_bench_wide.py [ROWS]
         (ROWS multiple of 1000; default 10_000_000)
@@ -26,11 +26,11 @@ from dvp.connectors.registry import build_connector
 from dvp.db.models import Connection
 from dvp.services.tenancy import bootstrap_local_tenant, resolve_context
 
-ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"      # oracle-dataq -> DATAQ
+ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"      # oracle-dvp -> DVP
 SNOWFLAKE_CONN = "3ba56de1-5484-49a6-8f65-a4a71d39babe"   # snowflake-dwh-test
-SF_DATABASE = "DATAQ_BENCH"
-SF_FQN = "DATAQ_BENCH.PUBLIC.{name}"
-ORA_FQN = "DATAQ.{name}"
+SF_DATABASE = "DVP_BENCH"
+SF_FQN = "DVP_BENCH.PUBLIC.{name}"
+ORA_FQN = "DVP.{name}"
 
 # ---- 30-column schema. Each entry: (name, select_expr, hash_expr) per engine. ---------------
 # Where Oracle and Snowflake differ only in a function name, we note both; otherwise the

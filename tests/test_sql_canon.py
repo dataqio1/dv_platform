@@ -82,3 +82,15 @@ def test_temporal_text_timestamp_has_microseconds_date_does_not():
         dt = temporal_text(dialect, '"D"', is_date=True)
         assert "FF6" in ts
         assert "FF6" not in dt and "YYYY-MM-DD" in dt
+
+
+def test_temporal_text_oracle_timestamp_casts_to_timestamp_for_ff6():
+    # Regression (ORA-01821): a column resolved to TIMESTAMP may physically be an Oracle DATE
+    # (DATE vs TIMESTAMP across the two sides resolves to TIMESTAMP). FF6 is invalid for a DATE,
+    # so the TIMESTAMP rendering must CAST AS TIMESTAMP before applying the FF6 mask.
+    ts = temporal_text("oracle", '"EXPR"', is_date=False)
+    assert "CAST(" in ts and "AS TIMESTAMP" in ts
+    assert "FF6" in ts
+    # A pure DATE render must NOT cast/FF6 — it stays calendar-only.
+    dt = temporal_text("oracle", '"EXPR"', is_date=True)
+    assert "FF6" not in dt and "AS TIMESTAMP" not in dt
