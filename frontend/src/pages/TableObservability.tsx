@@ -358,7 +358,9 @@ function FreshnessControl({
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const label =
-    kind === "custom_sql"
+    kind === "batch_control"
+      ? `${column ?? "batch control"} · batch control`
+      : kind === "custom_sql"
       ? `${column ?? "control table"} · custom SQL`
       : kind === "explicit"
         ? `${column}`

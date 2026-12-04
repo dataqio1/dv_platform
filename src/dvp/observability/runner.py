@@ -19,7 +19,7 @@ from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
 from dvp.core.logging import get_logger
 from dvp.core.tenancy import Permission, TenantContext
-from dvp.db.models import Connection, DQRule, Monitor
+from dvp.db.models import Connection, DQRule, MetadataConvention, Monitor
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
 from dvp.observability.observability_service import ProfilerService, RuleEvaluationService
@@ -107,6 +107,14 @@ class MonitorRunner:
             lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = _freshness_source(monitor)
             freshness_cfg = (monitor.alert_policy or {}).get("freshness") or {}
+            if not freshness_cfg.get("sql"):
+                # Fall back to the ETL-tool (convention) declared freshness — the YAML is the source
+                # of truth, so a tool's control-table query applies to every monitor using it.
+                for cid in (monitor.metadata_convention_ids or []):
+                    conv = s.get(MetadataConvention, cid)
+                    if conv and (conv.freshness or {}).get("sql"):
+                        freshness_cfg = conv.freshness
+                        break
 
         summary = {
             "monitor_id": monitor_id,
@@ -123,11 +131,15 @@ class MonitorRunner:
             # sitting at "Not configured yet".
             wm_table = wm or self._auto_freshness_column(ctx, fqn)
             observation = self._profile(conn_info, database, schema, name, wm_table, mode, fsource)
-            # Custom freshness: some ETL tools keep the load time in a separate control table, not
-            # on the table itself. When the monitor supplies a freshness SQL, run it (table name
-            # substituted, _VW trimmed) and use its end-timestamp as the last load — overriding the
-            # on-table watermark/auto result.
-            self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
+            # Control-table freshness (the load time lives in a separate table, not this one).
+            # Fully YAML-driven: batch_control keys the lookup by batch id and derives last-load +
+            # cadence; custom_sql keys by table name. Overrides the on-table watermark/auto result.
+            src = (freshness_cfg or {}).get("source")
+            if src == "batch_control":
+                bcol = freshness_cfg.get("batch_id_column") or self._table_batch_id_column(ctx, fqn)
+                self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, bcol)
+            elif src == "custom_sql":
+                self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
             # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
             # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
@@ -331,6 +343,74 @@ class MonitorRunner:
         if meta.get("load_pattern") == "scd2":
             return meta.get("effective_from_column") or meta.get("changed_at_column")
         return None
+
+    def _table_batch_id_column(self, ctx: TenantContext, table_ref: str) -> str | None:
+        """The table's batch-id column (role `batch_id`, e.g. INGEST_BATCH_ID), from its metadata."""
+        try:
+            from dvp.services.table_metadata import TableMetadataService
+
+            meta = TableMetadataService(self.store).resolve(ctx, table_ref, None)
+        except Exception:  # noqa: BLE001
+            return None
+        return meta.get("batch_id_column")
+
+    def _apply_batch_freshness(
+        self, connector, cfg: dict, database: str, schema: str, name: str, observation: dict,
+        batch_id_col: str | None,
+    ) -> None:  # noqa: ANN001
+        """Batch-control freshness: read the table's batch ids, look their load times up in the
+        control table via the YAML SQL, and set last-load + cadence from the completed batches. All
+        tool specifics (SQL, columns, success value, sentinels) come from `cfg` (the YAML)."""
+        from dvp.observability import freshness_sql as fs
+
+        sql = (cfg.get("sql") or "").strip()
+        if not sql or not batch_id_col:
+            if not batch_id_col:
+                observation["freshness_gap"] = f"{name} has no batch-id column for batch-control freshness"
+            return
+        tref = TableRef(database=database, schema=schema, table=name)
+        table_sql = connector.sql_ref(tref) if hasattr(connector, "sql_ref") else tref.fqn()
+        col = batch_id_col.replace('"', '""')
+        conds: list[str] = []
+        if cfg.get("min_batch_id") is not None:  # drop sentinels below the floor (e.g. -2, -1, 0)
+            conds.append(f'"{col}" >= {int(cfg["min_batch_id"])}')
+        if cfg.get("ignore_batch_ids"):
+            conds.append(f'"{col}" NOT IN ({", ".join(fs._sql_literal(x) for x in cfg["ignore_batch_ids"])})')
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        try:
+            res = connector.execute(f'SELECT DISTINCT "{col}" FROM {table_sql}{where}')
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Could not read batch ids from {name}: {exc}"
+            return
+        batch_ids = [r[0] for r in (getattr(res, "rows", None) or []) if r and r[0] is not None]
+        if not batch_ids:
+            observation["freshness_gap"] = f"No batch ids in {name}"
+            return
+        batch_ids = sorted(batch_ids)[-2000:]  # cap the IN(…) list; newest ids win
+        try:
+            ctl = connector.execute(fs.render_batch_ids(sql, batch_ids))
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Freshness query failed: {exc}"
+            return
+        loads = fs.completed_loads(
+            getattr(ctl, "rows", None) or [], getattr(ctl, "columns", None) or [],
+            batch_column=cfg.get("batch_id_column") or batch_id_col,
+            begin_column=cfg.get("begin_column"), end_column=cfg.get("end_column"),
+            status_column=cfg.get("status_column"), success_value=cfg.get("success_value"),
+        )
+        if not loads:
+            observation["freshness_gap"] = f"No completed batch found for {name}"
+            return
+        last = loads[-1]["end"]
+        observation["freshness_source"] = "batch_control"
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = last if isinstance(last, str) else (
+            last.isoformat() if hasattr(last, "isoformat") else str(last)
+        )
+        cadence = fs.infer_cadence_seconds([d["end_ts"] for d in loads])
+        if cadence:
+            observation["freshness_cadence_seconds"] = cadence
+        observation["queries"] = list(observation.get("queries") or []) + ["batch_freshness"]
 
     def _apply_custom_freshness(
         self, connector, cfg: dict, database: str, schema: str, name: str, observation: dict

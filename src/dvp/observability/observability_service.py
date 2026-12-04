@@ -18,7 +18,16 @@ from sqlalchemy import func, or_, select
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Connection, DQRule, Metric, Monitor, MonitorRun, RuleResult, TableMetadata
+from dvp.db.models import (
+    Connection,
+    DQRule,
+    MetadataConvention,
+    Metric,
+    Monitor,
+    MonitorRun,
+    RuleResult,
+    TableMetadata,
+)
 from dvp.db.session import MetadataStore
 from dvp.core.logging import get_logger
 from dvp.observability import alertpolicy
@@ -181,6 +190,8 @@ class ProfilerService:
                 snap["freshness_gap"] = str(observation["freshness_gap"])
             if observation.get("freshness_source"):
                 snap["freshness_source"] = str(observation["freshness_source"])
+            if observation.get("freshness_cadence_seconds"):
+                snap["freshness_cadence_seconds"] = float(observation["freshness_cadence_seconds"])
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -962,7 +973,16 @@ class TableObservabilityService:
             # change. explicit watermark > SCD2 effective_from > warehouse LAST_ALTERED > nothing.
             scd2_col = meta.get("effective_from_column") or meta.get("changed_at_column")
             fresh_cfg = (getattr(monitor, "alert_policy", None) or {}).get("freshness") or {}
-            if fresh_cfg.get("source") == "custom_sql" and (fresh_cfg.get("sql") or "").strip():
+            if not fresh_cfg.get("sql"):  # fall back to the ETL-tool (convention) freshness block
+                for cid in (getattr(monitor, "metadata_convention_ids", None) or []):
+                    conv = s.get(MetadataConvention, cid)
+                    if conv and (conv.freshness or {}).get("sql"):
+                        fresh_cfg = conv.freshness
+                        break
+            if fresh_cfg.get("source") == "batch_control" and (fresh_cfg.get("sql") or "").strip():
+                f_kind = "batch_control"
+                f_col = fresh_cfg.get("end_column")
+            elif fresh_cfg.get("source") == "custom_sql" and (fresh_cfg.get("sql") or "").strip():
                 f_kind = "custom_sql"
                 f_col = fresh_cfg.get("end_column") or fresh_cfg.get("begin_column")
             elif monitor.watermark_column:
@@ -1312,7 +1332,22 @@ class TableObservabilityService:
                 schema_card["detail"] = "schema changes ignored by policy"
             else:
                 schema_card["status"] = P.Health.CRITICAL.value if sev == "critical" else P.Health.WARNING.value
-        freshness_card = P.freshness_card(lag, last_load, {}, reason=fresh_reason)
+        # Cadence-driven thresholds: when the load frequency was detected from history (e.g. every
+        # ~6h), scale warn/critical to it so a 6-hourly table isn't flagged stale at 24h and a daily
+        # one isn't missed. Generic heuristic (1.5× warn / 3× crit), not tool-specific.
+        cadence_s = gaps.get("freshness_cadence_seconds")
+        fresh_config: dict = {}
+        if cadence_s and lag is not None:
+            cad_h = cadence_s / 3600
+            fresh_config = {"warn_hours": max(1.0, cad_h * 1.5), "crit_hours": max(2.0, cad_h * 3)}
+        freshness_card = P.freshness_card(lag, last_load, fresh_config, reason=fresh_reason)
+        if cadence_s and freshness_card.get("configured"):
+            from dvp.observability.freshness_sql import cadence_label
+
+            lbl = cadence_label(cadence_s)
+            if lbl:
+                detail = freshness_card.get("detail")
+                freshness_card["detail"] = f"{detail} · loads {lbl}" if detail else f"loads {lbl}"
         # Deadline-mode freshness: judge against the wall-clock deadline, not raw staleness.
         if last_load is not None:
             from dvp.observability import alertpolicy
@@ -1355,6 +1390,7 @@ class TableObservabilityService:
             "queries": snap.get("queries") or [],
             "columns": snap.get("columns"),
             "freshness_source": snap.get("freshness_source"),
+            "freshness_cadence_seconds": snap.get("freshness_cadence_seconds"),
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001

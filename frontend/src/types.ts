@@ -142,9 +142,17 @@ export interface MetadataConvention {
   name: string;
   roles: Record<string, string>;
   scd2?: Record<string, unknown> | null;
-  // Control-table freshness: begin/end timestamp column names this tool stamps into a separate
-  // load-control table (the SQL to read it is entered per monitor).
-  freshness?: { begin_column?: string | null; end_column?: string | null } | null;
+  // Control-table freshness declared by the tool. `batch_control` carries the full SQL + columns in
+  // the YAML (keyed by batch id); the older begin/end-only form has the SQL entered per monitor.
+  freshness?: {
+    source?: string | null;
+    sql?: string | null;
+    batch_id_column?: string | null;
+    begin_column?: string | null;
+    end_column?: string | null;
+    status_column?: string | null;
+    success_value?: string | null;
+  } | null;
   system: boolean;
 }
 

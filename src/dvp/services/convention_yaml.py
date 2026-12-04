@@ -69,13 +69,24 @@ scd2:
   # --- when active_mode: flag ---
   # current_flag_value: "Y"      # value current_flag holds for the active version (requires current_flag)
 
-# OPTIONAL — control-table freshness. Use this ONLY if your tool records the load time in a SEPARATE
-# control/audit table (not on the data table). Name that table's begin/end timestamp columns here;
-# the SQL to read it is entered per monitor, with <table_name> substituted (a trailing _VW is
-# trimmed so a view CLAIMS_VW looks up the base table CLAIMS). The end column is the "last load".
+# OPTIONAL — control-table freshness. Use this when the load time lives in a SEPARATE control table,
+# not on the data table. Everything here is YOUR tool's data (no platform code changes): the SQL,
+# the column names, the success value, the sentinel ids. `batch_control` keys the lookup by BATCH ID
+# (map the `batch_id` role above, e.g. INGEST_BATCH_ID): the engine reads the table's batch ids,
+# injects them into <batch_ids>, runs your SQL, keeps rows where status = success_value, and derives
+# last-load (newest end) + load cadence (every ~6h / daily) from the completed-batch history.
 # freshness:
-#   begin_column: BATCH_START_TS
+#   source: batch_control
+#   begin_column: BATCH_START_TS      # columns in YOUR sql's result
 #   end_column: BATCH_END_TS
+#   status_column: STATUS
+#   success_value: C                  # anything else = failed/in-flight → ignored
+#   min_batch_id: 1                   # ignore any batch id below this (sentinels: -2, -1, 0)
+#   ignore_batch_ids: [-2]            # (or list exact sentinel ids to skip)
+#   sql: |
+#     SELECT INGEST_BATCH_ID, BATCH_START_TS, BATCH_END_TS, STATUS
+#     FROM ETL_META.BATCH_CONTROL
+#     WHERE INGEST_BATCH_ID IN (<batch_ids>)
 """
 
 
@@ -130,12 +141,20 @@ def validate_convention_yaml(text: str) -> dict:
     return {"name": name.strip(), "roles": roles, "scd2": scd2, "freshness": freshness}
 
 
-_FRESHNESS_KEYS = ("begin_column", "end_column")
+# Control-table freshness config — all of it is tool data (declared in the YAML), so the engine
+# stays generic. `batch_control` reads load times from a control table keyed by BATCH ID; the older
+# shape (begin/end only, SQL entered per monitor) keys by table name.
+_FRESHNESS_STR_KEYS = (
+    "source", "sql", "batch_id_column", "begin_column", "end_column", "status_column",
+)
+_FRESHNESS_KEYS = (*_FRESHNESS_STR_KEYS, "success_value", "ignore_batch_ids", "min_batch_id")
+_FRESHNESS_SOURCES = ("batch_control", "custom_sql")
 
 
 def _validate_freshness(raw: object) -> dict | None:
-    """Optional control-table freshness: the begin/end timestamp COLUMN names this tool writes to a
-    separate load-control table. The SQL to read that table is supplied per monitor, not here."""
+    """Optional control-table freshness, fully declarative so no tool logic is hardcoded:
+    `source`, the control-table `sql` (with <batch_ids>), the begin/end/status/batch-id COLUMN
+    names, the `success_value` (e.g. C) and any sentinel `ignore_batch_ids` (e.g. [-2])."""
     if raw is None:
         return None
     cfg = _require_mapping(raw, "`freshness`")
@@ -143,16 +162,35 @@ def _validate_freshness(raw: object) -> dict | None:
     if unknown:
         raise ValidationError(
             "unknown freshness setting(s): " + ", ".join(sorted(unknown)),
-            details={"unknown": sorted(unknown), "allowed": list(_FRESHNESS_KEYS)},
+            details={"unknown": sorted(unknown), "allowed": sorted(_FRESHNESS_KEYS)},
         )
-    out: dict[str, str] = {}
-    for key in _FRESHNESS_KEYS:
+    out: dict = {}
+    for key in _FRESHNESS_STR_KEYS:
         val = cfg.get(key)
         if val is None or (isinstance(val, str) and not val.strip()):
             continue
         if not isinstance(val, str):
-            raise ValidationError(f"freshness.{key} must be a column NAME (string)")
+            raise ValidationError(f"freshness.{key} must be a string")
         out[key] = val.strip()
+    if "source" in out and out["source"] not in _FRESHNESS_SOURCES:
+        raise ValidationError(
+            f"freshness.source must be one of {list(_FRESHNESS_SOURCES)}",
+            details={"source": out["source"]},
+        )
+    if cfg.get("success_value") is not None:
+        out["success_value"] = str(cfg["success_value"]).strip()
+    if cfg.get("ignore_batch_ids") is not None:
+        ids = cfg["ignore_batch_ids"]
+        if not isinstance(ids, list):
+            raise ValidationError("freshness.ignore_batch_ids must be a list")
+        out["ignore_batch_ids"] = ids
+    if cfg.get("min_batch_id") is not None:
+        mn = cfg["min_batch_id"]
+        if isinstance(mn, bool) or not isinstance(mn, int):
+            raise ValidationError("freshness.min_batch_id must be an integer (e.g. 1)")
+        out["min_batch_id"] = mn
+    if out.get("source") == "batch_control" and not out.get("sql"):
+        raise ValidationError("freshness.source `batch_control` needs a `sql` to read the control table")
     return out or None
 
 

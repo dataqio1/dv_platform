@@ -1,0 +1,91 @@
+"""Batch-control freshness — end to end, real local SQLite, no mocks.
+
+The data table carries INGEST_BATCH_ID (the incremental key); the load *times* live in a separate
+BATCH_CONTROL table keyed by that id. The ETL-tool (convention) YAML declares the whole contract —
+SQL, column names, success value 'C', sentinel -2 — so the engine is generic. The run reads the
+table's batch ids, looks up the control table, keeps completed (STATUS='C') batches, and derives
+last-load (newest end) + cadence (~6h) from history.
+"""
+
+from __future__ import annotations
+
+API = "/api/v1"
+
+CLAIMS_COLS = [
+    {"name": "CLAIM_ID", "data_type": "NUMBER", "nullable": False},
+    {"name": "INGEST_BATCH_ID", "data_type": "NUMBER", "nullable": False},
+]
+CTL_COLS = [
+    {"name": "INGEST_BATCH_ID", "data_type": "NUMBER", "nullable": False},
+    {"name": "BATCH_START_TS", "data_type": "TIMESTAMP", "nullable": False},
+    {"name": "BATCH_END_TS", "data_type": "TIMESTAMP", "nullable": False},
+    {"name": "STATUS", "data_type": "VARCHAR", "nullable": False},
+]
+FRESHNESS = {
+    "source": "batch_control",
+    "batch_id_column": "INGEST_BATCH_ID",
+    "begin_column": "BATCH_START_TS",
+    "end_column": "BATCH_END_TS",
+    "status_column": "STATUS",
+    "success_value": "C",
+    "min_batch_id": 1,  # ignore any id below 1 (covers -2, -1, 0 in one line)
+    "sql": (
+        "SELECT INGEST_BATCH_ID, BATCH_START_TS, BATCH_END_TS, STATUS "
+        "FROM BATCH_CONTROL WHERE INGEST_BATCH_ID IN (<batch_ids>)"
+    ),
+}
+
+
+def _coords():
+    return {
+        "database": "DW", "schema": "GOLD",
+        "tables": {
+            "CLAIMS": {
+                "columns": CLAIMS_COLS,
+                "rows": [
+                    {"CLAIM_ID": 1, "INGEST_BATCH_ID": 101},
+                    {"CLAIM_ID": 2, "INGEST_BATCH_ID": 102},
+                    {"CLAIM_ID": 3, "INGEST_BATCH_ID": 103},
+                    {"CLAIM_ID": 4, "INGEST_BATCH_ID": -2},  # stale sentinel → must be ignored
+                ],
+            },
+            "BATCH_CONTROL": {
+                "columns": CTL_COLS,
+                "rows": [
+                    {"INGEST_BATCH_ID": 101, "BATCH_START_TS": "2026-12-04T00:00:00", "BATCH_END_TS": "2026-12-04T00:30:00", "STATUS": "C"},
+                    {"INGEST_BATCH_ID": 102, "BATCH_START_TS": "2026-12-04T06:00:00", "BATCH_END_TS": "2026-12-04T06:20:00", "STATUS": "F"},   # failed
+                    {"INGEST_BATCH_ID": 102, "BATCH_START_TS": "2026-12-04T06:30:00", "BATCH_END_TS": "2026-12-04T06:50:00", "STATUS": "C"},   # rerun ok
+                    {"INGEST_BATCH_ID": 103, "BATCH_START_TS": "2026-12-04T12:00:00", "BATCH_END_TS": "2026-12-04T12:40:00", "STATUS": "C"},
+                    {"INGEST_BATCH_ID": -2, "BATCH_START_TS": "2026-12-04T23:00:00", "BATCH_END_TS": "2026-12-04T23:59:00", "STATUS": "C"},   # sentinel row
+                ],
+            },
+        },
+    }
+
+
+def test_batch_control_freshness_and_cadence(client):
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "bc", "auth_method": "none", "coordinates": _coords(),
+    }).json()["data"]["id"]
+    # The ETL tool (convention) declares the whole freshness contract in its YAML/body.
+    conv = client.post(f"{API}/metadata-conventions", json={
+        "name": "DEF", "roles": {"batch_id": "INGEST_BATCH_ID"}, "freshness": FRESHNESS,
+    }).json()["data"]["id"]
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "claims",
+        "scope": {"database": "DW", "schema": "GOLD", "tables": ["CLAIMS"]},
+        "metadata_convention_ids": [conv],
+    }).json()["data"]["id"]
+
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+
+    data = client.get(f"{API}/monitors/{mid}/tables/DW.GOLD.CLAIMS/pillars").json()["data"]
+    assert data["freshness_source_kind"] == "batch_control"
+    assert data["freshness_column"] == "BATCH_END_TS"
+    fresh = next(p for p in data["pillars"] if p["pillar"] == "freshness")
+    assert fresh["configured"] is True, fresh
+    # Last load = newest COMPLETED batch end (103 @ 12:40) — not the -2 sentinel (23:59) which the
+    # table excludes, and not batch 102's failed attempt.
+    assert (fresh.get("last_load_at") or "").startswith("2026-12-04T12:40")
+    # Cadence detected from the completed-batch history (~6h) and shown.
+    assert "loads every ~6h" in (fresh.get("detail") or ""), fresh

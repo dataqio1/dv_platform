@@ -80,7 +80,7 @@ export default function CreateMonitor() {
 
   // ETL metadata-column convention (the "first step" — declare the audit columns once).
   const [presets, setPresets] = useState<
-    Record<string, { label: string; roles: Record<string, string>; freshness?: { begin_column?: string | null; end_column?: string | null } | null }>
+    Record<string, { label: string; roles: Record<string, string>; freshness?: { source?: string | null; sql?: string | null; begin_column?: string | null; end_column?: string | null } | null }>
   >({});
   const [metadataPreset, setMetadataPreset] = useState("");
   // Custom control-table freshness SQL (monitor-level). Shown when the selected ETL tool declares a
@@ -513,7 +513,18 @@ export default function CreateMonitor() {
                   {Object.entries(presets[metadataPreset].roles).map(([r, c]) => `${r} → ${c}`).join(" · ") || "—"}
                 </p>
               )}
-              {metadataPreset && presets[metadataPreset]?.freshness && (
+              {metadataPreset && presets[metadataPreset]?.freshness?.sql && (
+                <div className="rounded-lg border border-cyan-100 bg-cyan-50/40 p-3 text-xs text-slate-600">
+                  <div className="font-semibold text-navy">Freshness from a control table</div>
+                  <p className="mt-1 text-slate-500">
+                    This ETL tool reads load times from a
+                    {presets[metadataPreset].freshness?.source === "batch_control" ? " batch-control" : " control"} table —
+                    the query and columns are defined in the tool's YAML, so there's nothing to set here.
+                    Freshness (last load) and the load cadence are derived automatically from the batch history.
+                  </p>
+                </div>
+              )}
+              {metadataPreset && presets[metadataPreset]?.freshness && !presets[metadataPreset]?.freshness?.sql && (
                 <div className="rounded-lg border border-cyan-100 bg-cyan-50/40 p-3">
                   <div className="text-xs font-semibold text-navy">Freshness from a control table</div>
                   <p className="mt-1 text-xs text-slate-500">
