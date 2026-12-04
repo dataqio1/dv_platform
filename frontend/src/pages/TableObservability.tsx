@@ -679,6 +679,57 @@ export default function TableObservability() {
       {/* Custom data quality rules + their metrics */}
       <RulesPanel monitorId={monitorId} tableRef={tableRef} refreshSignal={refreshKey} />
 
+      {/* Quality / Distribution — overall (always visible, independent of the focused pillar).
+          Null-rate % mirrors the score (score = 100·(1 − mean null rate)), broken out so the
+          distribution dimension is explicit next to the per-column charts below. */}
+      {(histories.quality ?? []).length > 0 && (() => {
+        const score = histories.quality ?? [];
+        const overallNull = score.map((p) => ({ ...p, value: Math.max(0, Math.round((100 - p.value) * 10) / 10) }));
+        return (
+          <Card className="p-5">
+            <h3 className="mb-3 text-sm font-semibold text-navy">Quality / Distribution — overall</h3>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                  <span>Quality score (100 = no NULLs)</span>
+                  <button
+                    onClick={() => setEnlarged({ title: "Quality score — overall", points: score, color: PILLAR_COLOR.quality })}
+                    className="text-slate-400 hover:text-teal-700"
+                  >
+                    ⤢ enlarge
+                  </button>
+                </div>
+                <div
+                  onClick={() => setEnlarged({ title: "Quality score — overall", points: score, color: PILLAR_COLOR.quality })}
+                  className="cursor-zoom-in"
+                  title="Click to enlarge"
+                >
+                  <TrendChart points={score} color={PILLAR_COLOR.quality} height={200} />
+                </div>
+              </div>
+              <div>
+                <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                  <span>Null rate — overall (%)</span>
+                  <button
+                    onClick={() => setEnlarged({ title: "Null rate — overall (%)", points: overallNull, color: "#f59e0b" })}
+                    className="text-slate-400 hover:text-teal-700"
+                  >
+                    ⤢ enlarge
+                  </button>
+                </div>
+                <div
+                  onClick={() => setEnlarged({ title: "Null rate — overall (%)", points: overallNull, color: "#f59e0b" })}
+                  className="cursor-zoom-in"
+                  title="Click to enlarge"
+                >
+                  <TrendChart points={overallNull} color="#f59e0b" height={200} />
+                </div>
+              </div>
+            </div>
+          </Card>
+        );
+      })()}
+
       {/* Column drill-down (first column auto-selected) */}
       <Card className="p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -757,30 +808,73 @@ export default function TableObservability() {
             <div>
               {!activeCol || colHistory === null ? (
                 <Spinner />
-              ) : (
-                <div className="space-y-4">
-                  <div>
-                    <div className="mb-1 text-xs font-medium text-slate-500">{activeCol} — null rate</div>
-                    <TrendChart points={colHistory["quality.null_rate"] ?? []} color="#f59e0b" />
-                  </div>
-                  {(colHistory["quality.distinct_ratio"] ?? []).length > 0 && (
-                    <div>
-                      <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-500">
-                        {activeCol} — distinct ratio
-                        {columns?.find((c) => c.column === activeCol)?.distinct_approx && (
-                          <span
-                            className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-normal text-slate-500"
-                            title="Distinct counts use the warehouse's approximate (HyperLogLog) function to save cost."
+              ) : (() => {
+                // Per-column distribution, each metric its own chart (matches the overall row).
+                const nullPct = (colHistory["quality.null_rate"] ?? []).map((p) => ({ ...p, value: Math.round(p.value * 1000) / 10 }));
+                const distinct = colHistory["quality.distinct_ratio"] ?? [];
+                const approx = columns?.find((c) => c.column === activeCol)?.distinct_approx;
+                return (
+                  <>
+                    <div className="mb-2 text-xs font-medium text-slate-500">By column — {activeCol}</div>
+                    <div className="grid gap-5 sm:grid-cols-2">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                          <span>Null rate (%)</span>
+                          <button
+                            onClick={() => setEnlarged({ title: `${activeCol} — null rate (%)`, points: nullPct, color: "#f59e0b" })}
+                            className="text-slate-400 hover:text-teal-700"
                           >
-                            ≈ approximate
+                            ⤢ enlarge
+                          </button>
+                        </div>
+                        <div
+                          onClick={() => setEnlarged({ title: `${activeCol} — null rate (%)`, points: nullPct, color: "#f59e0b" })}
+                          className="cursor-zoom-in"
+                          title="Click to enlarge"
+                        >
+                          <TrendChart points={nullPct} color="#f59e0b" height={200} />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="mb-1 flex items-center justify-between gap-1.5 text-xs font-medium text-slate-500">
+                          <span className="flex items-center gap-1.5">
+                            Distinct ratio
+                            {approx && (
+                              <span
+                                className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-normal text-slate-500"
+                                title="Distinct counts use the warehouse's approximate (HyperLogLog) function to save cost."
+                              >
+                                ≈ approximate
+                              </span>
+                            )}
                           </span>
+                          {distinct.length > 0 && (
+                            <button
+                              onClick={() => setEnlarged({ title: `${activeCol} — distinct ratio`, points: distinct, color: "#6366f1" })}
+                              className="text-slate-400 hover:text-teal-700"
+                            >
+                              ⤢ enlarge
+                            </button>
+                          )}
+                        </div>
+                        {distinct.length > 0 ? (
+                          <div
+                            onClick={() => setEnlarged({ title: `${activeCol} — distinct ratio`, points: distinct, color: "#6366f1" })}
+                            className="cursor-zoom-in"
+                            title="Click to enlarge"
+                          >
+                            <TrendChart points={distinct} color="#6366f1" height={200} />
+                          </div>
+                        ) : (
+                          <div className="grid h-[200px] place-items-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
+                            Distinct ratio not recorded for this column.
+                          </div>
                         )}
                       </div>
-                      <TrendChart points={colHistory["quality.distinct_ratio"]} color="#6366f1" />
                     </div>
-                  )}
-                </div>
-              )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         )}
