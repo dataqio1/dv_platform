@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api } from "../api";
-import type { Incident } from "../types";
+import type { Incident, MonitorSummary } from "../types";
 import { Spinner } from "../components/ui";
-import { Card, Chip, KpiCard, PageTitle } from "../components/vex";
+import { Card, Chip, KpiCard, PageTitle, Tabs } from "../components/vex";
 import { IncidentList, isUnrunCompare } from "../components/IncidentList";
 import { SortControl, useSort } from "../components/sortable";
 
@@ -13,11 +14,17 @@ export default function Incidents() {
   const [incidents, setIncidents] = useState<Incident[] | null>(null);
   const [activeOnly, setActiveOnly] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [summary, setSummary] = useState<MonitorSummary | null>(null);
+  const nav = useNavigate();
 
   const load = useCallback(() => {
     api.listIncidents(activeOnly).then((r) => setIncidents(r.data)).catch((e) => setErr(e.message));
   }, [activeOnly]);
   useEffect(() => { load(); }, [load]);
+  // Monitor/incident counts for the tab headers (shared with the Monitors page).
+  useEffect(() => {
+    api.monitorsSummary().then((r) => setSummary(r.data)).catch(() => setSummary(null));
+  }, []);
 
   const ack = (id: string) => api.ackIncident(id).then(load);
   const resolve = (id: string) => api.resolveIncident(id).then(load);
@@ -49,6 +56,15 @@ export default function Incidents() {
       <PageTitle
         title="Incidents"
         subtitle="Deduped, auto-resolving, evidence-backed — across observability and validation."
+      />
+
+      <Tabs
+        tabs={[
+          { key: "monitors", label: "Monitors", count: summary?.total },
+          { key: "incidents", label: "Incidents", count: summary?.incidents.active_total },
+        ]}
+        active="incidents"
+        onChange={(k) => k === "monitors" && nav("/observability")}
       />
 
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
