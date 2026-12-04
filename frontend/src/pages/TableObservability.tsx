@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import type { ColumnStat, HistoryPoint, Incident, PillarCard, TablePillars } from "../types";
-import { Button, Card, HealthBadge, honestyBadge, Spinner } from "../components/ui";
+import { Button, Card, HealthBadge, honestyBadge, Modal, Spinner } from "../components/ui";
 import { TrendChart } from "../components/TrendChart";
 import { RulesPanel } from "../components/RulesPanel";
 import { IncidentList } from "../components/IncidentList";
@@ -208,6 +208,10 @@ export default function TableObservability() {
   const [data, setData] = useState<TablePillars | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [histories, setHistories] = useState<Record<string, HistoryPoint[]>>({});
+  // "Daily load volume" — the SCD2 rows/day metric, charted alongside the total-volume pillar.
+  const [dailyVol, setDailyVol] = useState<HistoryPoint[] | null>(null);
+  // A chart the user clicked to view enlarged (title + series).
+  const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const [columns, setColumns] = useState<ColumnStat[] | null>(null);
   const [activeCol, setActiveCol] = useState<string | null>(null);
@@ -272,6 +276,20 @@ export default function TableObservability() {
         ).then((pairs) => setHistories(Object.fromEntries(pairs)));
       })
       .catch((e) => setErr(e.message));
+    // "Daily load volume": the SCD2 rows/day metric (seeded by the backfill, grows per run). Find it
+    // by name for this table, then chart its observations next to the total-volume pillar.
+    const shortName = tableRef.split(".").pop() ?? tableRef;
+    setDailyVol(null);
+    api.listMetrics({ monitorId }).then(async (r) => {
+      const md = r.data.find((m) => m.name === `${shortName} rows/day`);
+      if (!md) return;
+      const obs = await api.metricObservations(md.id);
+      const pts: HistoryPoint[] = obs.data
+        .filter((o) => !o.excluded && o.value != null && (o.captured_at || o.business_date))
+        .map((o) => ({ id: o.id, ts: (o.captured_at ?? o.business_date) as string, value: Number(o.value) }))
+        .sort((a, b) => a.ts.localeCompare(b.ts));
+      setDailyVol(pts);
+    }).catch(() => undefined);
     api.tableColumns(monitorId, tableRef).then((r) => {
       setColumns(r.data);
       if (r.data.length) loadColumnHistory(r.data[0].column); // auto-select first column
@@ -543,12 +561,52 @@ export default function TableObservability() {
               </div>
             </div>
           </div>
-          <TrendChart
-            points={histories[focusCard.pillar] ?? []}
-            color={PILLAR_COLOR[focusCard.pillar]}
-            height={220}
-            band={focusCard.pillar === "volume"}
-          />
+          {/* Volume shows two charts: total (all versions) and daily load (new rows/day). Click any
+              chart to enlarge it. */}
+          {focusCard.pillar === "volume" && (
+            <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+              <span>Total volume — all versions</span>
+              <span className="text-slate-300">⤢ click to enlarge</span>
+            </div>
+          )}
+          <div
+            onClick={() => setEnlarged({
+              title: focusCard.pillar === "volume" ? "Total volume — all versions" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
+              points: histories[focusCard.pillar] ?? [],
+              color: PILLAR_COLOR[focusCard.pillar],
+              band: focusCard.pillar === "volume",
+            })}
+            className="cursor-zoom-in"
+            title="Click to enlarge"
+          >
+            <TrendChart
+              points={histories[focusCard.pillar] ?? []}
+              color={PILLAR_COLOR[focusCard.pillar]}
+              height={220}
+              band={focusCard.pillar === "volume"}
+            />
+          </div>
+          {focusCard.pillar === "volume" && (
+            <div className="mt-5">
+              <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                <span>Daily load volume — new rows per day</span>
+                {dailyVol && dailyVol.length > 0 && <span className="text-slate-300">⤢ click to enlarge</span>}
+              </div>
+              {dailyVol && dailyVol.length > 0 ? (
+                <div
+                  onClick={() => setEnlarged({ title: "Daily load volume — new rows per day", points: dailyVol, color: "#7c3aed" })}
+                  className="cursor-zoom-in"
+                  title="Click to enlarge"
+                >
+                  <TrendChart points={dailyVol} color="#7c3aed" height={180} />
+                </div>
+              ) : (
+                <div className="grid h-[120px] place-items-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
+                  {dailyVol == null ? "Loading…" : "No daily-load history yet — run the monitor to populate it."}
+                </div>
+              )}
+            </div>
+          )}
           {/* Flagged points — e.g. data loaded twice (spike) or not loaded (drop). The user
               can remove a point they consider wrong so it stops skewing the chart + baseline. */}
           {(() => {
@@ -712,6 +770,13 @@ export default function TableObservability() {
           </div>
         )}
       </Card>
+
+      {/* Enlarged chart view (click any chart to open). */}
+      <Modal open={!!enlarged} onClose={() => setEnlarged(null)} wide title={enlarged?.title ?? "Chart"}>
+        {enlarged && (
+          <TrendChart points={enlarged.points} color={enlarged.color} band={enlarged.band} height={440} />
+        )}
+      </Modal>
     </div>
   );
 }

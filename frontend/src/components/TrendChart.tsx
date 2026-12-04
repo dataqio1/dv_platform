@@ -42,6 +42,24 @@ export function TrendChart({
   }));
   const single = data.length === 1;
   const gid = `g-${color.replace("#", "")}`;
+  // Scale the Y axis to the data range (with padding) so small changes on a large total aren't
+  // flattened into a straight line at the top. Include the band bounds when they're shown.
+  const ys: number[] = [];
+  for (const p of points) {
+    if (p.value != null) ys.push(p.value);
+    if (hasBand) { if (p.lo != null) ys.push(p.lo); if (p.hi != null) ys.push(p.hi); }
+  }
+  const vmin = ys.length ? Math.min(...ys) : 0;
+  const vmax = ys.length ? Math.max(...ys) : 1;
+  const pad = (vmax - vmin) * 0.08 || Math.abs(vmax) * 0.05 || 1;
+  const domain: [number, number] = [Math.floor(vmin - pad), Math.ceil(vmax + pad)];
+  const fmtNum = (n: number) => {
+    const a = Math.abs(n);
+    if (a >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+    if (a >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+    if (a >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+    return `${Math.round(n)}`;
+  };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
@@ -53,7 +71,7 @@ export function TrendChart({
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" />
         <XAxis dataKey="ts" tick={{ fontSize: 11 }} stroke="#94a3b8" />
-        <YAxis tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />
+        <YAxis domain={domain} tickFormatter={fmtNum} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />
         <Tooltip />
         {hasBand && (
           <>
