@@ -323,6 +323,7 @@ export const api = {
   pillarHistory: (monitorId: string, tableRef: string, pillar: string, sinceDays?: number) =>
     call<{
       points: HistoryPoint[];
+      daily?: HistoryPoint[] | null; // volume only: the companion "daily load" series (rows/day)
       metric: string;
       pillar: string;
       load_type?: string;
