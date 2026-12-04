@@ -89,3 +89,6 @@ def test_batch_control_freshness_and_cadence(client):
     assert (fresh.get("last_load_at") or "").startswith("2026-12-04T12:40")
     # Cadence detected from the completed-batch history (~6h) and shown.
     assert "loads every ~6h" in (fresh.get("detail") or ""), fresh
+    # Freshness history is seeded from the real completed-load times — not a single point.
+    hist = client.get(f"{API}/monitors/{mid}/tables/DW.GOLD.CLAIMS/pillars/freshness/history").json()["data"]
+    assert len(hist["points"]) >= 2, hist  # backfilled per-load staleness + the live point

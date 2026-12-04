@@ -237,6 +237,35 @@ class ProfilerService:
                     last_load.timestamp(),
                 )
                 written.append(P.Pillar.FRESHNESS.value)
+                # Batch-control: seed freshness HISTORY from the real completed-load times (each
+                # point = the gap since the prior load → staleness between deliveries), so the chart
+                # spans the window instead of a single point. Deduped by ts → safe to re-run.
+                loads = observation.get("freshness_loads") or []
+                if len(loads) >= 2:
+                    prior = s.execute(
+                        select(Metric.ts, Metric.tags).where(
+                            Metric.group_id == ctx.group_id,
+                            Metric.table_ref == table_ref,
+                            Metric.name == P.M_FRESHNESS_LAG,
+                        )
+                    ).all()
+                    existing = {
+                        t.replace(microsecond=0).isoformat()
+                        for t, tg in prior
+                        if t is not None and (tg or {}).get("monitor_id") == monitor_id
+                    }
+                    prev = _parse_ts(loads[0])
+                    for iso in loads[1:]:
+                        cur = _parse_ts(iso)
+                        if cur is None or prev is None:
+                            prev = cur
+                            continue
+                        if cur.replace(microsecond=0).isoformat() not in existing:
+                            self._bf_metric(s, ctx, cur, table_ref, monitor_id, P.M_FRESHNESS_LAG,
+                                            max(0.0, (cur - prev).total_seconds()))
+                            self._bf_metric(s, ctx, cur, table_ref, monitor_id,
+                                            P.M_FRESHNESS_LAST_LOAD, cur.timestamp())
+                        prev = cur
 
             # ---- Volume ----
             if observation.get("row_count") is not None:

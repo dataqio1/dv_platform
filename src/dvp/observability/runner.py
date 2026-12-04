@@ -423,6 +423,8 @@ class MonitorRunner:
         cadence = fs.infer_cadence_seconds([d["end_ts"] for d in loads])
         if cadence:
             observation["freshness_cadence_seconds"] = cadence
+        # The real completed-load times → freshness history (so the chart isn't a single point).
+        observation["freshness_loads"] = [d["end_ts"].isoformat() for d in loads]
         observation["queries"] = list(observation.get("queries") or []) + ["batch_freshness"]
 
     def _apply_custom_freshness(
