@@ -106,12 +106,13 @@ def test_scd2_backfill_seeds_both_volume_series(client):
     assert run["observations"], run
     assert "learning" not in {o["status"] for o in run["observations"]}
 
-    # The VOLUME + FRESHNESS *pillar* charts (what the table page shows) now reflect the backfilled
-    # history — ~30 days, not 1. (Regression: the backfill used to seed only the metrics engine.)
+    # The VOLUME *pillar* chart (what the table page shows) now reflects the backfilled history —
+    # ~30 days, not 1. (Regression: the backfill used to seed only the metrics engine.) Freshness is
+    # intentionally NOT backfilled (a reconstructed lag is misleading without a real load time).
     vol = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/volume/history").json()["data"]
     assert len(vol["points"]) >= LOOKBACK - 1
-    fresh = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/freshness/history").json()["data"]
-    assert len(fresh["points"]) >= LOOKBACK - 1
+    # Volume pillar = total rows as-of the day (all versions), continuous with the live COUNT(*).
+    assert vol["points"][-1]["value"] == 70.0
 
 
 def test_scd2_backfill_runs_on_monitor_run(client):
