@@ -68,6 +68,14 @@ scd2:
   open_end_is_null: true         # also treat a NULL effective_to as open
   # --- when active_mode: flag ---
   # current_flag_value: "Y"      # value current_flag holds for the active version (requires current_flag)
+
+# OPTIONAL — control-table freshness. Use this ONLY if your tool records the load time in a SEPARATE
+# control/audit table (not on the data table). Name that table's begin/end timestamp columns here;
+# the SQL to read it is entered per monitor, with <table_name> substituted (a trailing _VW is
+# trimmed so a view CLAIMS_VW looks up the base table CLAIMS). The end column is the "last load".
+# freshness:
+#   begin_column: BATCH_START_TS
+#   end_column: BATCH_END_TS
 """
 
 
@@ -118,7 +126,34 @@ def validate_convention_yaml(text: str) -> dict:
         raise ValidationError("map at least one role → column")
 
     scd2 = _validate_scd2(root.get("scd2"), roles)
-    return {"name": name.strip(), "roles": roles, "scd2": scd2}
+    freshness = _validate_freshness(root.get("freshness"))
+    return {"name": name.strip(), "roles": roles, "scd2": scd2, "freshness": freshness}
+
+
+_FRESHNESS_KEYS = ("begin_column", "end_column")
+
+
+def _validate_freshness(raw: object) -> dict | None:
+    """Optional control-table freshness: the begin/end timestamp COLUMN names this tool writes to a
+    separate load-control table. The SQL to read that table is supplied per monitor, not here."""
+    if raw is None:
+        return None
+    cfg = _require_mapping(raw, "`freshness`")
+    unknown = [k for k in cfg if k not in _FRESHNESS_KEYS]
+    if unknown:
+        raise ValidationError(
+            "unknown freshness setting(s): " + ", ".join(sorted(unknown)),
+            details={"unknown": sorted(unknown), "allowed": list(_FRESHNESS_KEYS)},
+        )
+    out: dict[str, str] = {}
+    for key in _FRESHNESS_KEYS:
+        val = cfg.get(key)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            continue
+        if not isinstance(val, str):
+            raise ValidationError(f"freshness.{key} must be a column NAME (string)")
+        out[key] = val.strip()
+    return out or None
 
 
 def _validate_scd2(raw: object, roles: dict[str, str]) -> dict | None:
@@ -155,4 +190,6 @@ def convention_to_yaml(conv: dict) -> str:
         doc["roles"] = dict(conv["roles"])
     if conv.get("scd2"):
         doc["scd2"] = dict(conv["scd2"])
+    if conv.get("freshness"):
+        doc["freshness"] = dict(conv["freshness"])
     return yaml.safe_dump(doc, sort_keys=False, default_flow_style=False)

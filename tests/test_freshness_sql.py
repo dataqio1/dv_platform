@@ -1,0 +1,50 @@
+"""Custom freshness SQL: table-name substitution (with _VW trim) + begin/end column reading."""
+
+from dvp.observability.freshness_sql import (
+    base_table_name,
+    pick_freshness_value,
+    render_freshness_sql,
+)
+
+
+def test_vw_suffix_is_trimmed_to_base_table():
+    assert base_table_name("CLAIMS_VW") == "CLAIMS"
+    assert base_table_name("claims_vw") == "claims"  # case-insensitive
+    assert base_table_name("CLAIMS") == "CLAIMS"  # no suffix → unchanged
+    assert base_table_name("POLICY_VW_DETAIL") == "POLICY_VW_DETAIL"  # only a *trailing* _VW
+
+
+def test_render_substitutes_table_token_with_base_name():
+    sql = "SELECT BEGIN_TS, END_TS FROM META.LOAD_CTL WHERE TABLE_NAME = '<table_name>'"
+    out = render_freshness_sql(sql, object_name="CLAIMS_VW", schema="GOLD", database="DW")
+    assert out == "SELECT BEGIN_TS, END_TS FROM META.LOAD_CTL WHERE TABLE_NAME = 'CLAIMS'"
+
+
+def test_render_supports_object_and_brace_forms_and_qualifiers():
+    sql = "x <object> {table} {schema} <database>"
+    out = render_freshness_sql(sql, object_name="CLAIMS_VW", schema="GOLD", database="DW")
+    assert out == "x CLAIMS_VW CLAIMS GOLD DW"  # object keeps _VW; table trims it
+
+
+def test_render_escapes_quotes_and_leaves_unknown_tokens():
+    out = render_freshness_sql("'<table_name>' <unknown>", object_name="O'HARA")
+    assert out == "'O''HARA' <unknown>"  # single quote escaped; unknown token untouched
+
+
+def test_pick_reads_end_as_last_load_and_keeps_begin():
+    cols = ["BEGIN_TS", "END_TS"]
+    row = ["2026-12-04 01:00", "2026-12-04 01:42"]
+    last, begin = pick_freshness_value(cols, row, begin_column="BEGIN_TS", end_column="END_TS")
+    assert last == "2026-12-04 01:42"  # end = last load
+    assert begin == "2026-12-04 01:00"
+
+
+def test_pick_falls_back_when_end_missing_or_scalar():
+    # end column absent → fall back to begin
+    last, _ = pick_freshness_value(["BEGIN_TS"], ["t0"], begin_column="BEGIN_TS", end_column="END_TS")
+    assert last == "t0"
+    # scalar SQL (one unnamed value) → first column
+    last, begin = pick_freshness_value(["MAX(END_TS)"], ["t9"], begin_column=None, end_column=None)
+    assert last == "t9" and begin is None
+    # empty result → nothing
+    assert pick_freshness_value(["END_TS"], [], end_column="END_TS") == (None, None)

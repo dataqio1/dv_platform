@@ -32,7 +32,9 @@ def create(
     body: MetadataConventionCreate, ctx: ContextDep, container: ContainerDep
 ) -> ApiResponse[dict]:
     return ApiResponse.ok(
-        _svc(container).create(ctx, name=body.name, roles=body.roles, scd2=body.scd2)
+        _svc(container).create(
+            ctx, name=body.name, roles=body.roles, scd2=body.scd2, freshness=body.freshness
+        )
     )
 
 
@@ -68,7 +70,8 @@ async def upload(request: Request, ctx: ContextDep, container: ContainerDep) -> 
         raise ValidationError("file must be UTF-8 text") from e
     parsed = validate_convention_yaml(text)
     created = _svc(container).create(
-        ctx, name=parsed["name"], roles=parsed["roles"], scd2=parsed["scd2"]
+        ctx, name=parsed["name"], roles=parsed["roles"], scd2=parsed["scd2"],
+        freshness=parsed.get("freshness"),
     )
     return ApiResponse.ok(created)
 

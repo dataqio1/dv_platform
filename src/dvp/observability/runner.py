@@ -106,6 +106,7 @@ class MonitorRunner:
             wm = monitor.watermark_column
             lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = _freshness_source(monitor)
+            freshness_cfg = (monitor.alert_policy or {}).get("freshness") or {}
 
         summary = {
             "monitor_id": monitor_id,
@@ -117,7 +118,16 @@ class MonitorRunner:
         backfill_conn = self._connector(conn_info)  # reused for the SCD2 volume history backfill
         for name in tables:
             fqn = ".".join([p for p in (database, schema, name) if p])
-            observation = self._profile(conn_info, database, schema, name, wm, mode, fsource)
+            # No explicit watermark? For an SCD2 table the effective_from column IS the load
+            # timestamp, so use it automatically → freshness works with zero setup instead of
+            # sitting at "Not configured yet".
+            wm_table = wm or self._auto_freshness_column(ctx, fqn)
+            observation = self._profile(conn_info, database, schema, name, wm_table, mode, fsource)
+            # Custom freshness: some ETL tools keep the load time in a separate control table, not
+            # on the table itself. When the monitor supplies a freshness SQL, run it (table name
+            # substituted, _VW trimmed) and use its end-timestamp as the last load — overriding the
+            # on-table watermark/auto result.
+            self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
             # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
             # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
@@ -307,6 +317,61 @@ class MonitorRunner:
         tref = TableRef(database=database, schema=schema, table=name)
         # dialect is resolved from the connector itself — no source_type branching here.
         return evaluate(connector, tref, rule, now=now)
+
+    def _auto_freshness_column(self, ctx: TenantContext, table_ref: str) -> str | None:
+        """When no watermark is configured, derive one from the table's load pattern: an SCD2
+        table's effective_from (or changed_at) column is its load timestamp, so MAX(it) is the
+        freshness signal. Best-effort — None on any lookup failure (freshness just stays blank)."""
+        try:
+            from dvp.services.table_metadata import TableMetadataService
+
+            meta = TableMetadataService(self.store).resolve(ctx, table_ref, None)
+        except Exception:  # noqa: BLE001
+            return None
+        if meta.get("load_pattern") == "scd2":
+            return meta.get("effective_from_column") or meta.get("changed_at_column")
+        return None
+
+    def _apply_custom_freshness(
+        self, connector, cfg: dict, database: str, schema: str, name: str, observation: dict
+    ) -> None:  # noqa: ANN001
+        """Run the monitor's freshness SQL against a control table and set the observation's last
+        load time from the returned end column. Best-effort — a query/parse failure records a
+        freshness_gap (surfaced to the user) rather than failing the whole run (golden rule #3)."""
+        from dvp.observability.freshness_sql import pick_freshness_value, render_freshness_sql
+
+        if (cfg or {}).get("source") != "custom_sql":
+            return
+        sql = (cfg.get("sql") or "").strip()
+        if not sql:
+            return
+        rendered = render_freshness_sql(sql, object_name=name, schema=schema, database=database)
+        try:
+            res = connector.execute(rendered)
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Freshness query failed: {exc}"
+            return
+        rows = getattr(res, "rows", None) or []
+        if not rows:
+            observation["freshness_gap"] = f"Freshness query returned no row for {name}"
+            return
+        last, begin = pick_freshness_value(
+            getattr(res, "columns", None) or [], rows[0],
+            begin_column=cfg.get("begin_column"), end_column=cfg.get("end_column"),
+        )
+        if last is None:
+            observation["freshness_gap"] = f"Freshness query returned no timestamp for {name}"
+            return
+        observation["freshness_source"] = "custom_sql"
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = last if isinstance(last, str) else (
+            last.isoformat() if hasattr(last, "isoformat") else str(last)
+        )
+        if begin is not None:
+            observation["freshness_begin_ts"] = (
+                begin if isinstance(begin, str) else begin.isoformat() if hasattr(begin, "isoformat") else str(begin)
+            )
+        observation["queries"] = list(observation.get("queries") or []) + ["custom_freshness"]
 
     def _profile(
         self,
