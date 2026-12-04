@@ -103,13 +103,17 @@ export default function CreateMonitor() {
     // The ETL-tool dropdown draws from the full convention library — shipped `sys:` presets AND
     // admin-defined custom ETL tools (Admin → ETL Tools), keyed by convention id.
     api.listMetadataConventions()
-      .then((r) =>
+      .then((r) => {
         setPresets(
           Object.fromEntries(
             r.data.map((c) => [c.id, { label: c.system ? c.name : `${c.name} · custom`, roles: c.roles }]),
           ),
-        ),
-      )
+        );
+        // Default to the (first) custom ETL tool when creating a new monitor, so the user's own tool
+        // is pre-selected instead of "none". Edit mode seeds from the monitor instead.
+        const firstCustom = r.data.find((c) => !c.system);
+        if (firstCustom && !editMode) setMetadataPreset((cur) => cur || firstCustom.id);
+      })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
