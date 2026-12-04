@@ -550,6 +550,18 @@ export default function TableObservability() {
                   </button>
                 ))}
               </div>
+              <button
+                onClick={() => setEnlarged({
+                  title: focusCard.pillar === "volume" ? "Total volume — all versions" : `${PILLAR_LABEL[focusCard.pillar]} — history`,
+                  points: histories[focusCard.pillar] ?? [],
+                  color: PILLAR_COLOR[focusCard.pillar],
+                  band: focusCard.pillar === "volume",
+                })}
+                className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
+                title="Enlarge chart"
+              >
+                ⤢ Enlarge
+              </button>
             </div>
           </div>
           {/* Volume shows two charts: total (all versions) and daily load (new rows/day). Click any
@@ -557,7 +569,12 @@ export default function TableObservability() {
           {focusCard.pillar === "volume" && (
             <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
               <span>Total volume — all versions</span>
-              <span className="text-slate-300">⤢ click to enlarge</span>
+              <button
+                onClick={() => setEnlarged({ title: "Total volume — all versions", points: histories.volume ?? [], color: PILLAR_COLOR.volume, band: true })}
+                className="text-slate-400 hover:text-teal-700"
+              >
+                ⤢ enlarge
+              </button>
             </div>
           )}
           <div
@@ -581,7 +598,14 @@ export default function TableObservability() {
             <div className="mt-5">
               <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
                 <span>Daily load volume — new rows per day</span>
-                {dailyVol && dailyVol.length > 0 && <span className="text-slate-300">⤢ click to enlarge</span>}
+                {dailyVol && dailyVol.length > 0 && (
+                  <button
+                    onClick={() => setEnlarged({ title: "Daily load volume — new rows per day", points: dailyVol, color: "#7c3aed" })}
+                    className="text-slate-400 hover:text-teal-700"
+                  >
+                    ⤢ enlarge
+                  </button>
+                )}
               </div>
               {dailyVol && dailyVol.length > 0 ? (
                 <div
