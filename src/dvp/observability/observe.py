@@ -101,6 +101,21 @@ def _freshness(connector, table, watermark, cols, observation, source="auto") ->
     if not watermark:
         if source == "file_arrival":
             observation["freshness_gap"] = "This connection cannot report file arrival times"
+            return
+        # Warehouse-native fallback (Snowflake LAST_ALTERED etc.) so a table with no load/updated
+        # column still reports a freshness signal instead of "Not configured yet".
+        if source == "auto" and hasattr(connector, "last_altered"):
+            observation["queries"] = list(observation.get("queries") or []) + ["last_altered"]
+            try:
+                last = connector.last_altered(table)
+            except Exception as exc:  # noqa: BLE001
+                observation["freshness_gap"] = f"Could not read last-altered time: {exc}"
+            else:
+                if last is not None:
+                    observation["freshness_source"] = "last_altered"
+                    observation["last_load_ts"] = (
+                        last if isinstance(last, str) else last.isoformat() if hasattr(last, "isoformat") else str(last)
+                    )
         return
     names = {c.name.upper(): c.name for c in cols}
     actual = names.get(watermark.upper())
@@ -118,6 +133,8 @@ def _freshness(connector, table, watermark, cols, observation, source="auto") ->
             if last is None:
                 observation["freshness_gap"] = f"{watermark} has no values"
             else:
+                observation["freshness_source"] = "watermark"
+                observation["freshness_column"] = actual
                 observation["last_load_ts"] = (
                     last
                     if isinstance(last, str)

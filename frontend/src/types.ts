@@ -142,6 +142,9 @@ export interface MetadataConvention {
   name: string;
   roles: Record<string, string>;
   scd2?: Record<string, unknown> | null;
+  // Control-table freshness: begin/end timestamp column names this tool stamps into a separate
+  // load-control table (the SQL to read it is entered per monitor).
+  freshness?: { begin_column?: string | null; end_column?: string | null } | null;
   system: boolean;
 }
 
@@ -495,6 +498,9 @@ export interface TablePillars {
   queries?: string[];
   watermark_column: string | null;
   suggested_watermark?: { column: string; type: string } | null;
+  // Where freshness is resolved from: explicit | auto_scd2 | warehouse | file_arrival | none.
+  freshness_source_kind?: string;
+  freshness_column?: string | null;
   load_type?: string;
   load_pattern?: string;
   load_pattern_source?: string;

@@ -179,6 +179,8 @@ class ProfilerService:
                 snap["schema_changes"] = schema_changes
             if observation.get("freshness_gap"):
                 snap["freshness_gap"] = str(observation["freshness_gap"])
+            if observation.get("freshness_source"):
+                snap["freshness_source"] = str(observation["freshness_source"])
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -955,8 +957,27 @@ class TableObservabilityService:
             cards, overall, score, last = self._assemble(s, ctx, monitor_id, table_ref)
             gaps = self._latest_gaps(s, ctx, monitor_id, table_ref)
             meta = self._resolve_pattern(ctx, table_ref, getattr(monitor, "load_type", None))
+            # Resolve where freshness actually comes from (mirrors runner._auto_freshness_column +
+            # the observe fallbacks) so the UI can show "via <column> (auto · SCD2)" and offer a
+            # change. explicit watermark > SCD2 effective_from > warehouse LAST_ALTERED > nothing.
+            scd2_col = meta.get("effective_from_column") or meta.get("changed_at_column")
+            fresh_cfg = (getattr(monitor, "alert_policy", None) or {}).get("freshness") or {}
+            if fresh_cfg.get("source") == "custom_sql" and (fresh_cfg.get("sql") or "").strip():
+                f_kind = "custom_sql"
+                f_col = fresh_cfg.get("end_column") or fresh_cfg.get("begin_column")
+            elif monitor.watermark_column:
+                f_kind, f_col = "explicit", monitor.watermark_column
+            elif meta.get("load_pattern") == "scd2" and scd2_col:
+                f_kind, f_col = "auto_scd2", scd2_col
+            elif gaps.get("freshness_source") == "last_altered":
+                f_kind, f_col = "warehouse", None
+            elif gaps.get("freshness_source") == "file_arrival":
+                f_kind, f_col = "file_arrival", None
+            else:
+                f_kind, f_col = "none", None
+
             suggested = None
-            if not monitor.watermark_column:
+            if f_kind == "none":  # only offer a watermark when nothing drives freshness
                 run = s.scalars(
                     select(MonitorRun)
                     .where(
@@ -981,6 +1002,8 @@ class TableObservabilityService:
                 "last_profiled_at": last,
                 "watermark_column": monitor.watermark_column,
                 "suggested_watermark": suggested,
+                "freshness_source_kind": f_kind,
+                "freshness_column": f_col,
                 "load_type": getattr(monitor, "load_type", "incremental"),
                 "load_pattern": meta["load_pattern"],
                 "load_pattern_source": meta.get("source"),
@@ -1331,6 +1354,7 @@ class TableObservabilityService:
             "query_shape": snap.get("query_shape"),
             "queries": snap.get("queries") or [],
             "columns": snap.get("columns"),
+            "freshness_source": snap.get("freshness_source"),
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001

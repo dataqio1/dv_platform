@@ -79,8 +79,13 @@ export default function CreateMonitor() {
   const [bulkCfg, setBulkCfg] = useState<TableLoadConfig>({ load_pattern: "unknown" });
 
   // ETL metadata-column convention (the "first step" — declare the audit columns once).
-  const [presets, setPresets] = useState<Record<string, { label: string; roles: Record<string, string> }>>({});
+  const [presets, setPresets] = useState<
+    Record<string, { label: string; roles: Record<string, string>; freshness?: { begin_column?: string | null; end_column?: string | null } | null }>
+  >({});
   const [metadataPreset, setMetadataPreset] = useState("");
+  // Custom control-table freshness SQL (monitor-level). Shown when the selected ETL tool declares a
+  // freshness block; <table_name> is substituted per table (a trailing _VW is trimmed).
+  const [freshnessSql, setFreshnessSql] = useState("");
 
   // Auto-create suggested DQ rules on create, from a sample of each table's last batch.
   const [genRules, setGenRules] = useState(true);
@@ -106,7 +111,7 @@ export default function CreateMonitor() {
       .then((r) => {
         setPresets(
           Object.fromEntries(
-            r.data.map((c) => [c.id, { label: c.system ? c.name : `${c.name} · custom`, roles: c.roles }]),
+            r.data.map((c) => [c.id, { label: c.system ? c.name : `${c.name} · custom`, roles: c.roles, freshness: c.freshness }]),
           ),
         );
         // Default to the (first) custom ETL tool when creating a new monitor, so the user's own tool
@@ -130,6 +135,8 @@ export default function CreateMonitor() {
       setTables(m.scope?.tables ?? []);
       setLookbackDays(m.lookback_days ?? 30);
       if (m.metadata_convention_ids?.[0]) setMetadataPreset(m.metadata_convention_ids[0]);
+      const freshCfg = (m.alert_policy as { freshness?: { sql?: string } } | undefined)?.freshness;
+      if (freshCfg?.sql) setFreshnessSql(freshCfg.sql);
       setChecks({
         ...alertPolicyToChecks(m.alert_policy as unknown as Record<string, unknown>),
         schedule: cronToSchedule(m.schedule_cron),
@@ -313,6 +320,20 @@ export default function CreateMonitor() {
       const commonWm = wmCols.size === 1 ? [...wmCols][0]! : null;
       const commonWmType = commonWm ? tables.map((t) => configs[t]?.watermark_type).find(Boolean) ?? "timestamp" : null;
 
+      // Custom control-table freshness: attach the monitor-level SQL (+ the tool's begin/end column
+      // names) so the runner reads the load time from the control table instead of the table itself.
+      const alertPolicy = checksToAlertPolicy(checks) as Record<string, unknown>;
+      const toolFresh = metadataPreset ? presets[metadataPreset]?.freshness : null;
+      if (toolFresh && freshnessSql.trim()) {
+        alertPolicy.freshness = {
+          ...(alertPolicy.freshness as Record<string, unknown> | undefined),
+          source: "custom_sql",
+          sql: freshnessSql.trim(),
+          begin_column: toolFresh.begin_column ?? null,
+          end_column: toolFresh.end_column ?? null,
+        };
+      }
+
       const mon = await api.createMonitor({
         connection_id: connectionId,
         name,
@@ -322,7 +343,7 @@ export default function CreateMonitor() {
         load_type: monitorLoadType(),
         lookback_days: lookbackDays,
         schedule_cron: checksToCron(checks),
-        alert_policy: checksToAlertPolicy(checks),
+        alert_policy: alertPolicy as never,
         metadata_columns: metadataPreset && presets[metadataPreset]
           ? { preset: metadataPreset, roles: presets[metadataPreset].roles }
           : undefined,
@@ -491,6 +512,29 @@ export default function CreateMonitor() {
                   Roles:{" "}
                   {Object.entries(presets[metadataPreset].roles).map(([r, c]) => `${r} → ${c}`).join(" · ") || "—"}
                 </p>
+              )}
+              {metadataPreset && presets[metadataPreset]?.freshness && (
+                <div className="rounded-lg border border-cyan-100 bg-cyan-50/40 p-3">
+                  <div className="text-xs font-semibold text-navy">Freshness from a control table</div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    This tool records load times in a separate control table
+                    {presets[metadataPreset].freshness?.end_column ? (
+                      <> (end <b>{presets[metadataPreset].freshness?.end_column}</b>
+                        {presets[metadataPreset].freshness?.begin_column ? <>, begin <b>{presets[metadataPreset].freshness?.begin_column}</b></> : null})</>
+                    ) : null}
+                    . Write a query returning the latest row for a table — put <code className="rounded bg-slate-100 px-1">{"<table_name>"}</code> where the
+                    name goes (a trailing <code className="rounded bg-slate-100 px-1">_VW</code> is trimmed, so a view <code className="rounded bg-slate-100 px-1">CLAIMS_VW</code> looks up <code className="rounded bg-slate-100 px-1">CLAIMS</code>).
+                  </p>
+                  <textarea
+                    value={freshnessSql}
+                    onChange={(e) => setFreshnessSql(e.target.value)}
+                    rows={4}
+                    spellCheck={false}
+                    placeholder={`SELECT ${presets[metadataPreset].freshness?.begin_column ?? "BEGIN_TS"}, ${presets[metadataPreset].freshness?.end_column ?? "END_TS"}\nFROM ETL_META.AUDIT.LOAD_CONTROL\nWHERE TABLE_NAME = '<table_name>'\nORDER BY ${presets[metadataPreset].freshness?.end_column ?? "END_TS"} DESC LIMIT 1`}
+                    className="mt-2 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">Optional — leave blank to use the table's own timestamp / auto freshness.</p>
+                </div>
               )}
             </Card>
           )}

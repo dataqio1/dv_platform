@@ -195,6 +195,28 @@ def test_scd2_backfill_runs_on_monitor_run(client):
     assert act_by_day[today.isoformat()] == 70.0
 
 
+def test_scd2_auto_freshness_from_effective_from(client):
+    # No watermark is configured on the monitor, but the table is SCD2 — its effective_from column
+    # IS the load timestamp, so freshness should auto-resolve to MAX(effective_from) instead of
+    # sitting at "Not configured yet". Real local connector, no mocks.
+    mid, table_ref, today, _ws = _setup(client, "dw-fresh")
+    # Precondition: the monitor genuinely has no watermark set.
+    assert client.get(f"{API}/monitors/{mid}").json()["data"].get("watermark_column") in (None, "")
+
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+
+    fresh = next(
+        p for p in client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars").json()["data"]["pillars"]
+        if p["pillar"] == "freshness"
+    )
+    assert fresh["configured"] is True, fresh  # no longer "Not configured yet"
+    assert fresh["headline"] != "Not configured yet"
+    # Last load = newest effective_from = today (the window ends today). watermark stays unset
+    # (auto is per-run, not persisted).
+    assert (fresh.get("last_load_at") or "").startswith(today.isoformat())
+    assert client.get(f"{API}/monitors/{mid}").json()["data"].get("watermark_column") in (None, "")
+
+
 def test_scd2_backfill_is_idempotent(client):
     mid, table_ref, _today, _ws = _setup(client, "dw2")
     client.post(f"{API}/monitors/{mid}/tables/{table_ref}:profile")

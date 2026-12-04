@@ -27,6 +27,27 @@ def test_cdc_type2_roles_in_vocabulary():
         assert role in metadata_presets()["roles"]
 
 
+def test_freshness_block_parses_and_round_trips():
+    y = """
+name: IDMC-CDC
+roles:
+  effective_from: EFF_FROM
+  effective_to: EFF_TO
+freshness:
+  begin_column: BATCH_START_TS
+  end_column: BATCH_END_TS
+"""
+    parsed = validate_convention_yaml(y)
+    assert parsed["freshness"] == {"begin_column": "BATCH_START_TS", "end_column": "BATCH_END_TS"}
+    assert "end_column: BATCH_END_TS" in convention_to_yaml(parsed)  # round-trips into the download
+
+
+def test_freshness_block_is_optional_and_rejects_unknown_keys():
+    assert validate_convention_yaml("name: T\nroles:\n  updated_at: TS\n")["freshness"] is None
+    with pytest.raises(ValidationError):
+        validate_convention_yaml("name: T\nroles:\n  updated_at: TS\nfreshness:\n  bogus: X\n")
+
+
 # ----------------------------- pure validator -----------------------------
 def test_template_itself_validates_and_round_trips():
     v = validate_convention_yaml(CDC_TYPE2_TEMPLATE_YAML)

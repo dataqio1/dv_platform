@@ -339,6 +339,80 @@ function PillarCardView({
   );
 }
 
+// Header chip showing where freshness comes from, with a click-to-change column picker. The
+// watermark is monitor-level (same as the "Use <column>" offer), so changing it affects the
+// monitor; clearing falls back to auto (SCD2 effective_from / warehouse last-altered).
+function FreshnessControl({
+  monitorId,
+  columns,
+  kind,
+  column,
+  onChange,
+}: {
+  monitorId: string;
+  columns: ColumnStat[] | null;
+  kind?: string;
+  column?: string | null;
+  onChange: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const label =
+    kind === "custom_sql"
+      ? `${column ?? "control table"} · custom SQL`
+      : kind === "explicit"
+        ? `${column}`
+        : kind === "auto_scd2"
+          ? `${column} · auto`
+          : kind === "warehouse"
+            ? "LAST_ALTERED · warehouse"
+            : kind === "file_arrival"
+              ? "file arrival"
+              : "not set";
+  const apply = async (col: string | null) => {
+    setSaving(true);
+    try {
+      let type: string | null = null;
+      if (col) {
+        const dt = (columns?.find((c) => c.column === col)?.data_type || "").toUpperCase();
+        type = dt.includes("DATE") && !dt.includes("TIME") ? "date" : "timestamp";
+      }
+      await api.setWatermark(monitorId, col, type);
+      onChange();
+    } finally {
+      setSaving(false);
+      setEditing(false);
+    }
+  };
+  if (editing)
+    return (
+      <select
+        autoFocus
+        defaultValue={kind === "explicit" ? column ?? "" : ""}
+        onBlur={() => setEditing(false)}
+        onChange={(e) => apply(e.target.value || null)}
+        disabled={saving}
+        className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px]"
+      >
+        <option value="">(auto / clear)</option>
+        {(columns ?? []).map((c) => (
+          <option key={c.column} value={c.column}>
+            {c.column}
+          </option>
+        ))}
+      </select>
+    );
+  return (
+    <button
+      onClick={() => setEditing(true)}
+      title="Freshness source — click to pick the load-timestamp column, or clear to let it auto-resolve (SCD2 effective_from / warehouse last-altered)"
+      className="rounded-full bg-cyan-50 px-2 py-0.5 text-[11px] font-medium text-cyan-700 hover:bg-cyan-100"
+    >
+      freshness: {label}
+    </button>
+  );
+}
+
 export default function TableObservability() {
   const { monitorId = "", tableRef = "" } = useParams();
   const [data, setData] = useState<TablePillars | null>(null);
@@ -532,6 +606,13 @@ export default function TableObservability() {
               tableRef={data.table_ref}
               pattern={data.load_pattern || "unknown"}
               source={data.load_pattern_source}
+              onChange={load}
+            />
+            <FreshnessControl
+              monitorId={monitorId}
+              columns={columns}
+              kind={data.freshness_source_kind}
+              column={data.freshness_column}
               onChange={load}
             />
           </div>
