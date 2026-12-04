@@ -972,17 +972,28 @@ class TableObservabilityService:
             # the observe fallbacks) so the UI can show "via <column> (auto · SCD2)" and offer a
             # change. explicit watermark > SCD2 effective_from > warehouse LAST_ALTERED > nothing.
             scd2_col = meta.get("effective_from_column") or meta.get("changed_at_column")
-            fresh_cfg = (getattr(monitor, "alert_policy", None) or {}).get("freshness") or {}
-            if not fresh_cfg.get("sql"):  # fall back to the ETL-tool (convention) freshness block
-                for cid in (getattr(monitor, "metadata_convention_ids", None) or []):
-                    conv = s.get(MetadataConvention, cid)
-                    if conv and (conv.freshness or {}).get("sql"):
-                        fresh_cfg = conv.freshness
-                        break
-            if fresh_cfg.get("source") == "batch_control" and (fresh_cfg.get("sql") or "").strip():
+            # Same resolution as the runner: the convention's batch_control wins over a monitor-level
+            # sql, and any <batch_ids> sql is batch_control.
+            monitor_fresh = (getattr(monitor, "alert_policy", None) or {}).get("freshness") or {}
+            conv_fresh: dict = {}
+            for cid in (getattr(monitor, "metadata_convention_ids", None) or []):
+                conv = s.get(MetadataConvention, cid)
+                if conv and (conv.freshness or {}).get("sql"):
+                    conv_fresh = conv.freshness
+                    break
+            if conv_fresh.get("source") == "batch_control":
+                fresh_cfg = conv_fresh
+            elif monitor_fresh.get("sql"):
+                fresh_cfg = monitor_fresh
+            else:
+                fresh_cfg = conv_fresh
+            from dvp.observability.freshness_sql import has_batch_token
+
+            fsql = (fresh_cfg.get("sql") or "")
+            if fresh_cfg.get("source") == "batch_control" or has_batch_token(fsql):
                 f_kind = "batch_control"
                 f_col = fresh_cfg.get("end_column")
-            elif fresh_cfg.get("source") == "custom_sql" and (fresh_cfg.get("sql") or "").strip():
+            elif fresh_cfg.get("source") == "custom_sql" and fsql.strip():
                 f_kind = "custom_sql"
                 f_col = fresh_cfg.get("end_column") or fresh_cfg.get("begin_column")
             elif monitor.watermark_column:
