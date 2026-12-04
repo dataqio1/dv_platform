@@ -2,6 +2,7 @@ import {
   Area,
   CartesianGrid,
   ComposedChart,
+  ReferenceLine,
   ResponsiveContainer,
   Scatter,
   Tooltip,
@@ -19,11 +20,15 @@ export function TrendChart({
   color = "#17a2b8",
   height = 150,
   band = false,
+  sparkline = false,
+  thresholds = [],
 }: {
   points: HistoryPoint[];
   color?: string;
   height?: number;
   band?: boolean; // overlay the expected baseline band + mark anomalies
+  sparkline?: boolean; // minimal: no axes/grid/tooltip — for inline cards
+  thresholds?: { value: number; label?: string; color?: string }[]; // horizontal reference lines
 }) {
   if (points.length === 0)
     return (
@@ -49,6 +54,7 @@ export function TrendChart({
     if (p.value != null) ys.push(p.value);
     if (hasBand) { if (p.lo != null) ys.push(p.lo); if (p.hi != null) ys.push(p.hi); }
   }
+  for (const t of thresholds) if (t.value != null) ys.push(t.value); // keep threshold lines in view
   const vmin = ys.length ? Math.min(...ys) : 0;
   const vmax = ys.length ? Math.max(...ys) : 1;
   const pad = (vmax - vmin) * 0.08 || Math.abs(vmax) * 0.05 || 1;
@@ -62,17 +68,28 @@ export function TrendChart({
   };
   return (
     <ResponsiveContainer width="100%" height={height}>
-      <ComposedChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+      <ComposedChart data={data} margin={sparkline ? { top: 2, right: 2, bottom: 0, left: 2 } : { top: 8, right: 12, bottom: 0, left: 0 }}>
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={color} stopOpacity={0.25} />
             <stop offset="100%" stopColor={color} stopOpacity={0} />
           </linearGradient>
         </defs>
-        <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" />
-        <XAxis dataKey="ts" tick={{ fontSize: 11 }} stroke="#94a3b8" />
-        <YAxis domain={domain} tickFormatter={fmtNum} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />
-        <Tooltip />
+        {!sparkline && <CartesianGrid strokeDasharray="3 3" stroke="#eef2f7" />}
+        {!sparkline && <XAxis dataKey="ts" tick={{ fontSize: 11 }} stroke="#94a3b8" />}
+        {!sparkline && <YAxis domain={domain} tickFormatter={fmtNum} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />}
+        {sparkline && <YAxis domain={domain} hide />}
+        {!sparkline && <Tooltip />}
+        {!sparkline && thresholds.map((t, i) => (
+          <ReferenceLine
+            key={i}
+            y={t.value}
+            stroke={t.color ?? "#f59e0b"}
+            strokeDasharray="4 3"
+            strokeWidth={1}
+            label={t.label ? { value: t.label, position: "insideTopRight", fontSize: 10, fill: t.color ?? "#f59e0b" } : undefined}
+          />
+        ))}
         {hasBand && (
           <>
             {/* expected band: transparent base up to `lo`, then a shaded `span` to `hi` */}
@@ -93,7 +110,7 @@ export function TrendChart({
           stroke={color}
           strokeWidth={2}
           fill={`url(#${gid})`}
-          dot={single ? { r: 4, fill: color } : { r: 2 }}
+          dot={sparkline ? false : single ? { r: 4, fill: color } : { r: 2 }}
           isAnimationActive={false}
         />
         {hasBand && (

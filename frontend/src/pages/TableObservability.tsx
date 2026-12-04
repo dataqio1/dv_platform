@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import type { ColumnStat, HistoryPoint, Incident, PillarCard, TablePillars } from "../types";
@@ -86,6 +86,52 @@ const PILLAR_COLOR: Record<string, string> = {
   schema: "#0ea5e9",
   quality: "#f59e0b",
 };
+
+// Plain-language explanation shown on the ⓘ hover for each pillar tile.
+const PILLAR_INFO: Record<string, string> = {
+  freshness:
+    "How recently the table was loaded. We track the lag between now and the latest row; a growing lag means data has stopped arriving on time.",
+  volume:
+    "How many rows the table holds and how many arrive each day. A sudden spike (double load) or drop (missed load) versus the expected band is flagged as unusual.",
+  schema:
+    "The table's structure — its columns, their data types and nullability. A change here (a column added, dropped, renamed or re-typed) is flagged so downstream breakage is caught early.",
+  quality:
+    "Completeness and distribution of the data. The quality score is 100 × (1 − average NULL rate); the distribution charts track each column's NULL rate and distinct-value ratio over time, so you can spot a field that is going missing or losing variety.",
+};
+
+// Quality-score health cut-offs drawn as reference lines (matches the pillar status coloring,
+// pillars.py: warn_score 95 / crit_score 80).
+const QUALITY_THRESHOLDS = [
+  { value: 95, label: "warn 95", color: "#f59e0b" },
+  { value: 80, label: "crit 80", color: "#ef4444" },
+];
+// Direction of "bad" per pillar, so a delta arrow can color itself (freshness lag up = bad, quality
+// score up = good; volume/schema have no single direction).
+const HIGHER_IS_BAD: Record<string, boolean | undefined> = {
+  quality: false,
+  freshness: true,
+  volume: undefined,
+  schema: undefined,
+};
+
+// A circled "i" that reveals a plain-language explanation on hover (keyboard-focusable too).
+function InfoDot({ text, className = "" }: { text: string; className?: string }) {
+  return (
+    <span className={`group relative inline-flex ${className}`}>
+      <span
+        tabIndex={0}
+        role="img"
+        aria-label={text}
+        className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 text-[10px] font-semibold leading-none text-slate-400 hover:border-slate-400 hover:text-slate-600 focus:outline-none focus:ring-1 focus:ring-slate-400"
+      >
+        i
+      </span>
+      <span className="pointer-events-none absolute left-1/2 top-5 z-30 hidden w-64 -translate-x-1/2 rounded-md bg-navy px-3 py-2 text-left text-[11px] font-normal normal-case leading-snug text-white shadow-lg group-hover:block group-focus-within:block">
+        {text}
+      </span>
+    </span>
+  );
+}
 
 // Per-column attention markers — one color per signal kind so issues are scannable at a glance.
 const ATTENTION_STYLE: Record<string, { color: string; label: string }> = {
@@ -177,13 +223,95 @@ function schemaWithoutTypes(pillars: PillarCard[], columns: ColumnStat[] | null)
   });
 }
 
+// Per-column series helpers (shared by the Columns table + its expanded charts).
+function nullPctSeries(metrics?: Record<string, HistoryPoint[]>): HistoryPoint[] {
+  return (metrics?.["quality.null_rate"] ?? []).map((p) => ({ ...p, value: Math.round(p.value * 1000) / 10 }));
+}
+function distinctSeries(metrics?: Record<string, HistoryPoint[]>): HistoryPoint[] {
+  return metrics?.["quality.distinct_ratio"] ?? [];
+}
+// now − oldest point in the loaded window (≈ 7–30d depending on lookback) for a direction arrow.
+function windowDelta(series: HistoryPoint[]): number | null {
+  if (series.length < 2) return null;
+  return series[series.length - 1].value - series[0].value;
+}
+// A small ↑/↓ delta. higherIsBad flips the color (null rate up = bad; distinct up = neutral).
+function DeltaArrow({ delta, suffix = "", higherIsBad }: { delta: number | null; suffix?: string; higherIsBad?: boolean }) {
+  if (delta == null || Math.abs(delta) < 0.05) return null;
+  const up = delta > 0;
+  const tone = higherIsBad == null ? "text-slate-400" : up === higherIsBad ? "text-rose-500" : "text-emerald-500";
+  return (
+    <span className={`ml-1 whitespace-nowrap text-[10px] font-medium ${tone}`}>
+      {up ? "↑" : "↓"}
+      {Math.abs(delta).toFixed(1)}
+      {suffix}
+    </span>
+  );
+}
+
+// ---- Activity timeline (client-side, from data already loaded) ----
+type TLTone = "critical" | "warning" | "info" | "ok";
+interface TLEvent {
+  ts: string;
+  title: string;
+  detail?: string;
+  tone: TLTone;
+}
+function cap(s: string): string {
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+// Merge incidents (opened/resolved) + detected anomalies + last check into one newest-first feed.
+// NOTE: deliberately does not claim completeness — schema-change and per-run events aren't
+// available client-side yet, so the card says so rather than implying it saw everything.
+function buildTimeline(
+  incidents: Incident[],
+  histories: Record<string, HistoryPoint[]>,
+  lastProfiledAt?: string | null,
+): TLEvent[] {
+  const ev: TLEvent[] = [];
+  for (const i of incidents) {
+    const label = cap(i.dimension ?? i.kind ?? "issue");
+    const tone: TLTone = i.severity === "critical" ? "critical" : "warning";
+    if (i.created_at) ev.push({ ts: i.created_at, title: `${label} incident opened`, detail: i.summary ?? undefined, tone });
+    if (i.resolved_at) ev.push({ ts: i.resolved_at, title: `${label} incident resolved`, detail: i.resolution ?? undefined, tone: "ok" });
+  }
+  for (const [pillar, pts] of Object.entries(histories)) {
+    for (const p of pts) {
+      if (!p.anomaly) continue;
+      ev.push({
+        ts: p.ts,
+        title: `${PILLAR_LABEL[pillar] ?? cap(pillar)} looked unusual`,
+        detail: `value ${Math.round(p.value * 100) / 100}${p.direction ? ` · ${p.direction}` : ""}`,
+        tone: "warning",
+      });
+    }
+  }
+  if (lastProfiledAt) ev.push({ ts: lastProfiledAt, title: "Last checked", tone: "info" });
+  ev.sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+  return ev.slice(0, 15);
+}
+
+// Short "2h ago" style relative time for the summary + card metadata.
+function relTime(iso?: string | null): string {
+  if (!iso) return "never";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 90) return "just now";
+  const m = s / 60;
+  if (m < 90) return `${Math.round(m)}m ago`;
+  const h = m / 60;
+  if (h < 36) return `${Math.round(h)}h ago`;
+  return `${Math.round(h / 24)}d ago`;
+}
+
 function PillarCardView({
   card,
   active,
+  points,
   onClick,
 }: {
   card: PillarCard;
   active: boolean;
+  points?: HistoryPoint[];
   onClick: () => void;
 }) {
   return (
@@ -194,11 +322,19 @@ function PillarCardView({
       }`}
     >
       <div className="flex items-start justify-between">
-        <span className="text-sm font-semibold text-slate-500">{PILLAR_LABEL[card.pillar]}</span>
+        <span className="flex items-center gap-1.5 text-sm font-semibold text-slate-500">
+          {PILLAR_LABEL[card.pillar]}
+          {PILLAR_INFO[card.pillar] && <InfoDot text={PILLAR_INFO[card.pillar]} />}
+        </span>
         <HealthBadge status={card.status} />
       </div>
       <div className="mt-3 text-lg font-bold text-navy">{card.headline}</div>
       {card.detail && <div className="mt-0.5 text-xs text-slate-400">{card.detail}</div>}
+      {card.configured && (points?.length ?? 0) > 1 && (
+        <div className="mt-2 -mb-1">
+          <TrendChart points={points ?? []} color={PILLAR_COLOR[card.pillar]} height={40} sparkline />
+        </div>
+      )}
     </button>
   );
 }
@@ -215,7 +351,10 @@ export default function TableObservability() {
   const [focus, setFocus] = useState<string | null>(null);
   const [columns, setColumns] = useState<ColumnStat[] | null>(null);
   const [activeCol, setActiveCol] = useState<string | null>(null);
-  const [colHistory, setColHistory] = useState<Record<string, HistoryPoint[]> | null>(null);
+  // Per-column metric history (null_rate / distinct_ratio series), keyed by column — fetched up
+  // front so every row in the Columns table can show a sparkline + delta.
+  const [colSeries, setColSeries] = useState<Record<string, Record<string, HistoryPoint[]>>>({});
+  const [colSort, setColSort] = useState<"attention" | "name" | "null" | "distinct">("attention");
   const [profiling, setProfiling] = useState(false);
   const [savingWatermark, setSavingWatermark] = useState(false);
   const [downstreamName, setDownstreamName] = useState("");
@@ -249,15 +388,6 @@ export default function TableObservability() {
       .catch(() => setIncidents([]));
   }, [monitorId, tableRef]);
 
-  const loadColumnHistory = useCallback(
-    (col: string) => {
-      setActiveCol(col);
-      setColHistory(null);
-      api.columnHistory(monitorId, tableRef, col).then((r) => setColHistory(r.data.metrics));
-    },
-    [monitorId, tableRef]
-  );
-
   const load = useCallback(() => {
     api
       .tablePillars(monitorId, tableRef)
@@ -283,7 +413,15 @@ export default function TableObservability() {
       .catch((e) => setErr(e.message));
     api.tableColumns(monitorId, tableRef).then((r) => {
       setColumns(r.data);
-      if (r.data.length) loadColumnHistory(r.data[0].column); // auto-select first column
+      // Pull every column's history in parallel → each table row gets a sparkline + 7-day delta.
+      Promise.all(
+        r.data.map((c) =>
+          api
+            .columnHistory(monitorId, tableRef, c.column)
+            .then((h) => [c.column, h.data.metrics] as const)
+            .catch(() => [c.column, {} as Record<string, HistoryPoint[]>] as const)
+        )
+      ).then((pairs) => setColSeries(Object.fromEntries(pairs)));
     });
     loadIncidents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -335,7 +473,27 @@ export default function TableObservability() {
     data.watermark_column,
   );
   const configured = pillars.filter((p) => p.configured);
-  const focusCard = pillars.find((p) => p.pillar === focus) ?? configured[0];
+  const problems = configured.filter((p) => p.status === "warning" || p.status === "critical");
+  const learning = configured.filter((p) => p.status === "unknown");
+  const healthyPillars = configured.filter((p) => p.status === "healthy");
+  const openIncidents = incidents.filter((i) => i.status !== "resolved");
+  // Default the big chart to the first thing that's wrong, not just the first pillar.
+  const focusCard = pillars.find((p) => p.pillar === focus) ?? problems[0] ?? configured[0];
+  const verdict = problems.some((p) => p.status === "critical")
+    ? { tone: "critical" as const, icon: "🔴", text: `Action needed — ${problems.length} issue${problems.length > 1 ? "s" : ""}` }
+    : problems.length
+      ? { tone: "warning" as const, icon: "🟠", text: `Needs attention — ${problems.length} of ${configured.length} checks` }
+      : learning.length
+        ? { tone: "unknown" as const, icon: "⏳", text: `Healthy so far — ${learning.length} check${learning.length > 1 ? "s" : ""} still learning` }
+        : { tone: "healthy" as const, icon: "✅", text: `Healthy — all ${configured.length} checks passing` };
+  const TONE: Record<string, string> = {
+    critical: "border-rose-300 bg-rose-50",
+    warning: "border-amber-300 bg-amber-50",
+    unknown: "border-slate-200 bg-slate-50",
+    healthy: "border-emerald-200 bg-emerald-50",
+  };
+  const scrollToId = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const investigate = (pillar: string) => { setFocus(pillar); scrollToId("focus-chart"); };
 
   return (
     <div className="space-y-6">
@@ -409,6 +567,88 @@ export default function TableObservability() {
         </Card>
       )}
 
+      {/* At-a-glance verdict: the answer first, then only what needs action. */}
+      <Card className={`border p-5 ${TONE[verdict.tone]}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-base font-semibold text-navy">
+            <span className="mr-2">{verdict.icon}</span>
+            {verdict.text}
+          </div>
+          <div className="text-xs text-slate-500">
+            {data.score != null && (
+              <span className="mr-3">
+                Health score <b className="text-navy">{Math.round(data.score)}</b>
+              </span>
+            )}
+            last checked {relTime(data.last_profiled_at)}
+          </div>
+        </div>
+        {problems.length > 0 && (
+          <div className="mt-3 space-y-2">
+            {problems.map((p) => (
+              <div
+                key={p.pillar}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/70 px-3 py-2"
+              >
+                <div className="min-w-0 text-sm">
+                  <span className="font-medium text-navy">{PILLAR_LABEL[p.pillar]}</span>
+                  <span className="text-slate-600"> — {p.headline}</span>
+                  {p.detail && <span className="text-slate-400"> ({p.detail})</span>}
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-1.5">
+                  <button
+                    onClick={() => investigate(p.pillar)}
+                    className="rounded bg-navy px-2.5 py-1 text-[11px] font-medium text-white hover:bg-navy/90"
+                  >
+                    Investigate
+                  </button>
+                  {p.pillar === "quality" && (
+                    <button
+                      onClick={() => scrollToId("rules-panel")}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-white"
+                    >
+                      Add rule
+                    </button>
+                  )}
+                  {p.pillar === "freshness" && (
+                    <button
+                      onClick={runNow}
+                      disabled={running}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-white disabled:opacity-50"
+                    >
+                      {running ? "Checking…" : "Check now"}
+                    </button>
+                  )}
+                  {openIncidents.length > 0 && (
+                    <button
+                      onClick={() => scrollToId("incidents")}
+                      className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-white"
+                    >
+                      View incident
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {(healthyPillars.length > 0 || learning.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+            {healthyPillars.map((p) => (
+              <span key={p.pillar} className="inline-flex items-center gap-1">
+                <span className="text-emerald-500">✓</span>
+                {PILLAR_LABEL[p.pillar]}
+              </span>
+            ))}
+            {learning.map((p) => (
+              <span key={p.pillar} className="inline-flex items-center gap-1 text-slate-400">
+                ⏳ {PILLAR_LABEL[p.pillar]} learning
+              </span>
+            ))}
+          </div>
+        )}
+      </Card>
+
       {/* Four pillars + lineage */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {pillars.map((c) => (
@@ -416,7 +656,12 @@ export default function TableObservability() {
             key={c.pillar}
             card={c}
             active={focus === c.pillar}
-            onClick={() => c.configured && setFocus(c.pillar)}
+            points={histories[c.pillar]}
+            onClick={() => {
+              if (!c.configured) return;
+              setFocus(c.pillar);
+              scrollToId("focus-chart");
+            }}
           />
         ))}
         <Card className="p-5">
@@ -498,7 +743,7 @@ export default function TableObservability() {
 
       {/* Active incidents for this table (deduped, evidence-backed) */}
       {incidents.filter((i) => i.status !== "resolved").length > 0 && (
-        <Card className="border-rose-200 p-5">
+        <Card id="incidents" className="border-rose-200 p-5">
           <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold text-navy">
             <span className="h-2 w-2 rounded-full bg-rose-500" />
             Active incidents
@@ -513,20 +758,29 @@ export default function TableObservability() {
         </Card>
       )}
 
-      {/* Focused pillar chart (defaults to first configured pillar) */}
+      {/* Focused pillar chart (defaults to the first pillar that needs attention) */}
       {focusCard && (
-        <Card className="p-5">
+        <Card id="focus-chart" className="p-5">
           <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-navy">
+            <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold text-navy">
               {PILLAR_LABEL[focusCard.pillar]} — history
+              {PILLAR_INFO[focusCard.pillar] && <InfoDot text={PILLAR_INFO[focusCard.pillar]} />}
               {focusCard.pillar === "volume" && (
                 <span className="ml-2 text-xs font-normal text-slate-400">
                   shaded = expected band · red = unusual vs baseline
                 </span>
               )}
+              {focusCard.pillar === "quality" && (
+                <span className="ml-2 text-xs font-normal text-slate-400">
+                  dashed = health lines (warn 95 · crit 80)
+                </span>
+              )}
             </h3>
             <div className="flex items-center gap-3">
-              <span className="text-xs text-slate-400">{focusCard.headline}</span>
+              <span className="flex items-center text-xs text-slate-400">
+                {focusCard.headline}
+                <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} />
+              </span>
               <div className="flex gap-1">
                 {(
                   [
@@ -591,7 +845,8 @@ export default function TableObservability() {
               points={histories[focusCard.pillar] ?? []}
               color={PILLAR_COLOR[focusCard.pillar]}
               height={220}
-              band={focusCard.pillar === "volume"}
+              band={focusCard.pillar === "volume" || (histories[focusCard.pillar] ?? []).some((p) => p.lo != null && p.hi != null)}
+              thresholds={focusCard.pillar === "quality" ? QUALITY_THRESHOLDS : []}
             />
           </div>
           {focusCard.pillar === "volume" && (
@@ -654,30 +909,47 @@ export default function TableObservability() {
         </Card>
       )}
 
-      {/* Trends — all configured pillars at a glance */}
-      {configured.length > 1 && (
-        <Card className="p-5">
-          <h3 className="mb-3 text-sm font-semibold text-navy">Trends</h3>
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {configured.map((p) => (
-              <button
-                key={p.pillar}
-                onClick={() => setFocus(p.pillar)}
-                className="rounded-lg border border-slate-100 p-3 text-left hover:border-slate-200"
-              >
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-500">{PILLAR_LABEL[p.pillar]}</span>
-                  <HealthBadge status={p.status} />
-                </div>
-                <TrendChart points={histories[p.pillar] ?? []} color={PILLAR_COLOR[p.pillar]} height={120} />
-              </button>
-            ))}
-          </div>
-        </Card>
-      )}
+      {/* (The old "Trends" small-multiples card was removed — its sparklines now live on the
+          pillar cards above, so the signal isn't shown three times.) */}
+
+      {/* Activity timeline — the story of this table (incidents + detected anomalies). */}
+      {(() => {
+        const events = buildTimeline(incidents, histories, data.last_profiled_at);
+        if (events.length === 0) return null;
+        const TONE_DOT: Record<TLTone, string> = {
+          critical: "bg-rose-500",
+          warning: "bg-amber-500",
+          ok: "bg-emerald-500",
+          info: "bg-slate-300",
+        };
+        return (
+          <Card className="p-5">
+            <h3 className="mb-4 text-sm font-semibold text-navy">Activity timeline</h3>
+            <ol className="relative space-y-4 border-l border-slate-200 pl-5">
+              {events.map((e, idx) => (
+                <li key={idx} className="relative">
+                  <span className={`absolute -left-[22px] top-1 h-2.5 w-2.5 rounded-full ring-2 ring-white ${TONE_DOT[e.tone]}`} />
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-sm font-medium text-navy">{e.title}</span>
+                    <span className="shrink-0 text-[11px] text-slate-400">
+                      {new Date(e.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {relTime(e.ts)}
+                    </span>
+                  </div>
+                  {e.detail && <div className="text-xs text-slate-500">{e.detail}</div>}
+                </li>
+              ))}
+            </ol>
+            <p className="mt-4 text-[11px] text-slate-400">
+              Built from incidents and detected anomalies. Schema-change and per-run events will appear here as they're recorded.
+            </p>
+          </Card>
+        );
+      })()}
 
       {/* Custom data quality rules + their metrics */}
-      <RulesPanel monitorId={monitorId} tableRef={tableRef} refreshSignal={refreshKey} />
+      <div id="rules-panel">
+        <RulesPanel monitorId={monitorId} tableRef={tableRef} refreshSignal={refreshKey} />
+      </div>
 
       {/* Quality / Distribution — overall (always visible, independent of the focused pillar).
           Null-rate % mirrors the score (score = 100·(1 − mean null rate)), broken out so the
@@ -687,11 +959,18 @@ export default function TableObservability() {
         const overallNull = score.map((p) => ({ ...p, value: Math.max(0, Math.round((100 - p.value) * 10) / 10) }));
         return (
           <Card className="p-5">
-            <h3 className="mb-3 text-sm font-semibold text-navy">Quality / Distribution — overall</h3>
+            <h3 className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-navy">
+              Quality / Distribution — overall
+              <InfoDot text={PILLAR_INFO.quality} />
+            </h3>
             <div className="grid gap-5 sm:grid-cols-2">
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
-                  <span>Quality score (100 = no NULLs)</span>
+                  <span className="flex items-center gap-1.5">
+                    Quality score (100 = no NULLs)
+                    <InfoDot text="Overall completeness of the table: 100 × (1 − the average NULL rate across all columns). 100 means no empty cells; the score falls as more values go missing. It is a single roll-up number, not the pass/fail DQ rules. Dashed lines mark the warn (95) and critical (80) health cut-offs." />
+                    <DeltaArrow delta={windowDelta(score)} higherIsBad={false} />
+                  </span>
                   <button
                     onClick={() => setEnlarged({ title: "Quality score — overall", points: score, color: PILLAR_COLOR.quality })}
                     className="text-slate-400 hover:text-teal-700"
@@ -704,12 +983,16 @@ export default function TableObservability() {
                   className="cursor-zoom-in"
                   title="Click to enlarge"
                 >
-                  <TrendChart points={score} color={PILLAR_COLOR.quality} height={200} />
+                  <TrendChart points={score} color={PILLAR_COLOR.quality} height={200} thresholds={QUALITY_THRESHOLDS} />
                 </div>
               </div>
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
-                  <span>Null rate — overall (%)</span>
+                  <span className="flex items-center gap-1.5">
+                    Null rate — overall (%)
+                    <InfoDot text="The percentage of all cells in the table that are empty (NULL), averaged across columns. It is the quality score flipped over: null % = 100 − score. Shown on its own so a rise in missing data is easy to read directly." />
+                    <DeltaArrow delta={windowDelta(overallNull)} suffix="%" higherIsBad />
+                  </span>
                   <button
                     onClick={() => setEnlarged({ title: "Null rate — overall (%)", points: overallNull, color: "#f59e0b" })}
                     className="text-slate-400 hover:text-teal-700"
@@ -756,128 +1039,157 @@ export default function TableObservability() {
           <div className="text-xs text-slate-400">
             No column metrics yet. Record a snapshot with per-column null rates to populate this.
           </div>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-[260px,1fr]">
-            <div className="space-y-1">
-              {[...columns]
-                .sort((a, b) => Number(b.attention ?? false) - Number(a.attention ?? false))
-                .map((c) => (
-                <button
-                  key={c.column}
-                  onClick={() => loadColumnHistory(c.column)}
-                  className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm ${
-                    activeCol === c.column ? "bg-teal/10 text-teal-700" : "hover:bg-slate-50"
-                  }`}
-                >
-                  <span className="min-w-0">
-                    <span className="flex items-center gap-1.5 font-medium">
-                      {c.attention && (
-                        <span
-                          title={c.attention_reason ?? "Needs attention"}
-                          aria-label={c.attention_reason ?? "needs attention"}
-                          className="inline-block h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: attentionStyle(c.attention_kind).color }}
-                        />
-                      )}
-                      <span className="truncate">{c.column}</span>
-                    </span>
-                    <span className="block text-xs text-slate-400">
-                      {c.data_type || "type not recorded"}
-                    </span>
-                  </span>
-                  <span className="flex shrink-0 items-center gap-2">
-                    {c.attention && (
-                      <span
-                        className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                        title={c.attention_reason ?? undefined}
-                        style={{
-                          backgroundColor: attentionStyle(c.attention_kind).color + "22",
-                          color: attentionStyle(c.attention_kind).color,
-                        }}
-                      >
-                        {attentionStyle(c.attention_kind).label}
-                      </span>
-                    )}
-                    <span className="text-xs text-slate-400">
-                      {c.null_rate != null ? `null ${(c.null_rate * 100).toFixed(1)}%` : ""}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
-            <div>
-              {!activeCol || colHistory === null ? (
-                <Spinner />
-              ) : (() => {
-                // Per-column distribution, each metric its own chart (matches the overall row).
-                const nullPct = (colHistory["quality.null_rate"] ?? []).map((p) => ({ ...p, value: Math.round(p.value * 1000) / 10 }));
-                const distinct = colHistory["quality.distinct_ratio"] ?? [];
-                const approx = columns?.find((c) => c.column === activeCol)?.distinct_approx;
-                return (
-                  <>
-                    <div className="mb-2 text-xs font-medium text-slate-500">By column — {activeCol}</div>
-                    <div className="grid gap-5 sm:grid-cols-2">
-                      <div>
-                        <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
-                          <span>Null rate (%)</span>
-                          <button
-                            onClick={() => setEnlarged({ title: `${activeCol} — null rate (%)`, points: nullPct, color: "#f59e0b" })}
-                            className="text-slate-400 hover:text-teal-700"
-                          >
-                            ⤢ enlarge
-                          </button>
-                        </div>
-                        <div
-                          onClick={() => setEnlarged({ title: `${activeCol} — null rate (%)`, points: nullPct, color: "#f59e0b" })}
-                          className="cursor-zoom-in"
-                          title="Click to enlarge"
+        ) : (() => {
+          // Scannable table: one row per column with sparkline + current + delta, sorted by
+          // attention. Click a row to expand its full null-rate / distinct charts.
+          const sorted = [...columns].sort((a, b) => {
+            if (colSort === "name") return a.column.localeCompare(b.column);
+            if (colSort === "null") return (b.null_rate ?? -1) - (a.null_rate ?? -1);
+            if (colSort === "distinct") return (b.distinct_ratio ?? -1) - (a.distinct_ratio ?? -1);
+            return (
+              Number(b.attention ?? false) - Number(a.attention ?? false) ||
+              (b.null_rate ?? -1) - (a.null_rate ?? -1)
+            );
+          });
+          const Th = ({ id, label, right }: { id: typeof colSort; label: string; right?: boolean }) => (
+            <th className={`px-3 py-2 font-medium ${right ? "text-right" : "text-left"}`}>
+              <button onClick={() => setColSort(id)} className={`hover:text-navy ${colSort === id ? "text-navy" : ""}`}>
+                {label}
+                {colSort === id ? " ↓" : ""}
+              </button>
+            </th>
+          );
+          const nullInfo = "For this column only: the percentage of rows where the value is empty (NULL), tracked per day. A climbing line means this field is increasingly not being populated.";
+          const distInfo = "For this column only: distinct values ÷ row count. ~1.0 means every value is unique (an ID or key); near 0 means a few values repeat a lot (a category like STATUS). A sudden change hints at duplicates or an unexpected new value.";
+          return (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b border-slate-100 text-[11px] uppercase tracking-wide text-slate-400">
+                  <tr>
+                    <Th id="name" label="Column" />
+                    <Th id="null" label="Null rate" />
+                    <Th id="distinct" label="Distinct ratio" />
+                    <Th id="attention" label="Status" right />
+                  </tr>
+                </thead>
+                <tbody>
+                  {sorted.map((c) => {
+                    const metrics = colSeries[c.column];
+                    const nulls = nullPctSeries(metrics);
+                    const dist = distinctSeries(metrics);
+                    const open = activeCol === c.column;
+                    const nowNull = c.null_rate != null ? c.null_rate * 100 : nulls.length ? nulls[nulls.length - 1].value : null;
+                    const nowDist = c.distinct_ratio != null ? c.distinct_ratio : dist.length ? dist[dist.length - 1].value : null;
+                    const zoom = (e: React.MouseEvent, title: string, points: HistoryPoint[], color: string) => {
+                      e.stopPropagation();
+                      setEnlarged({ title, points, color });
+                    };
+                    return (
+                      <Fragment key={c.column}>
+                        <tr
+                          onClick={() => setActiveCol(open ? null : c.column)}
+                          className={`cursor-pointer border-b border-slate-50 hover:bg-slate-50 ${open ? "bg-teal/5" : ""}`}
                         >
-                          <TrendChart points={nullPct} color="#f59e0b" height={200} />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="mb-1 flex items-center justify-between gap-1.5 text-xs font-medium text-slate-500">
-                          <span className="flex items-center gap-1.5">
-                            Distinct ratio
-                            {approx && (
+                          <td className="px-3 py-2 align-top">
+                            <div className="flex items-center gap-1.5 font-medium text-navy">
+                              <span className="text-slate-300">{open ? "▾" : "▸"}</span>
+                              {c.attention && (
+                                <span
+                                  title={c.attention_reason ?? "Needs attention"}
+                                  className="inline-block h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: attentionStyle(c.attention_kind).color }}
+                                />
+                              )}
+                              {c.column}
+                            </div>
+                            <div className="pl-5 text-[11px] text-slate-400">{c.data_type || "type not recorded"}</div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-2">
+                              <div className="h-7 w-20 shrink-0">
+                                {nulls.length > 1 && <TrendChart points={nulls} color="#f59e0b" height={28} sparkline />}
+                              </div>
+                              <span className="tabular-nums text-slate-600">{nowNull != null ? `${nowNull.toFixed(1)}%` : "—"}</span>
+                              <DeltaArrow delta={windowDelta(nulls)} suffix="%" higherIsBad />
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex items-center gap-2">
+                              <div className="h-7 w-20 shrink-0">
+                                {dist.length > 1 && <TrendChart points={dist} color="#6366f1" height={28} sparkline />}
+                              </div>
+                              <span className="tabular-nums text-slate-600">{nowDist != null ? nowDist.toFixed(2) : "—"}</span>
+                              {c.distinct_approx && <span className="text-[10px] text-slate-400" title="approximate (HyperLogLog)">≈</span>}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-right align-top">
+                            {c.attention ? (
                               <span
-                                className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-normal text-slate-500"
-                                title="Distinct counts use the warehouse's approximate (HyperLogLog) function to save cost."
+                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                title={c.attention_reason ?? undefined}
+                                style={{
+                                  backgroundColor: attentionStyle(c.attention_kind).color + "22",
+                                  color: attentionStyle(c.attention_kind).color,
+                                }}
                               >
-                                ≈ approximate
+                                {attentionStyle(c.attention_kind).label}
                               </span>
+                            ) : (
+                              <span className="text-emerald-500" title="no issues">✓</span>
                             )}
-                          </span>
-                          {distinct.length > 0 && (
-                            <button
-                              onClick={() => setEnlarged({ title: `${activeCol} — distinct ratio`, points: distinct, color: "#6366f1" })}
-                              className="text-slate-400 hover:text-teal-700"
-                            >
-                              ⤢ enlarge
-                            </button>
-                          )}
-                        </div>
-                        {distinct.length > 0 ? (
-                          <div
-                            onClick={() => setEnlarged({ title: `${activeCol} — distinct ratio`, points: distinct, color: "#6366f1" })}
-                            className="cursor-zoom-in"
-                            title="Click to enlarge"
-                          >
-                            <TrendChart points={distinct} color="#6366f1" height={200} />
-                          </div>
-                        ) : (
-                          <div className="grid h-[200px] place-items-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
-                            Distinct ratio not recorded for this column.
-                          </div>
+                          </td>
+                        </tr>
+                        {open && (
+                          <tr className="bg-slate-50/60">
+                            <td colSpan={4} className="px-3 py-4">
+                              <div className="grid gap-5 sm:grid-cols-2">
+                                <div>
+                                  <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
+                                    <span className="flex items-center gap-1.5">
+                                      Null rate (%)
+                                      <InfoDot text={nullInfo} />
+                                    </span>
+                                    <button onClick={(e) => zoom(e, `${c.column} — null rate (%)`, nulls, "#f59e0b")} className="text-slate-400 hover:text-teal-700">⤢ enlarge</button>
+                                  </div>
+                                  <div onClick={(e) => zoom(e, `${c.column} — null rate (%)`, nulls, "#f59e0b")} className="cursor-zoom-in" title="Click to enlarge">
+                                    <TrendChart points={nulls} color="#f59e0b" height={200} />
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="mb-1 flex items-center justify-between gap-1.5 text-xs font-medium text-slate-500">
+                                    <span className="flex items-center gap-1.5">
+                                      Distinct ratio
+                                      <InfoDot text={distInfo} />
+                                      {c.distinct_approx && (
+                                        <span className="rounded bg-slate-100 px-1 py-0.5 text-[10px] font-normal text-slate-500" title="Distinct counts use the warehouse's approximate (HyperLogLog) function to save cost.">≈ approximate</span>
+                                      )}
+                                    </span>
+                                    {dist.length > 0 && (
+                                      <button onClick={(e) => zoom(e, `${c.column} — distinct ratio`, dist, "#6366f1")} className="text-slate-400 hover:text-teal-700">⤢ enlarge</button>
+                                    )}
+                                  </div>
+                                  {dist.length > 0 ? (
+                                    <div onClick={(e) => zoom(e, `${c.column} — distinct ratio`, dist, "#6366f1")} className="cursor-zoom-in" title="Click to enlarge">
+                                      <TrendChart points={dist} color="#6366f1" height={200} />
+                                    </div>
+                                  ) : (
+                                    <div className="grid h-[200px] place-items-center rounded-lg border border-dashed border-slate-200 text-xs text-slate-400">
+                                      Distinct ratio not recorded for this column.
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
                         )}
-                      </div>
-                    </div>
-                  </>
-                );
-              })()}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </Card>
 
       {/* Enlarged chart view (click any chart to open). */}
