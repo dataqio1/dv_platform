@@ -554,7 +554,8 @@ class ProfilerService:
         from dvp.db.models import MetricObservation
         from dvp.observability.metrics import MetricService
         from dvp.services.table_metadata import (
-            TableMetadataService, scd2_active_predicate, scd2_day_expr, scd2_today_expr,
+            TableMetadataService, scd2_active_predicate, scd2_date_lit, scd2_day_expr,
+            scd2_today_expr,
         )
 
         meta = TableMetadataService(self.store).resolve(ctx, table_ref)
@@ -576,7 +577,7 @@ class ProfilerService:
         lookback = int(lookback_days or 30)
         today = utcnow().date()
         window_start = today - timedelta(days=lookback - 1)  # exactly `lookback` days ending today
-        ws = window_start.isoformat()
+        ws = scd2_date_lit(dialect, window_start.isoformat())  # dialect-safe date literal (Oracle!)
 
         msvc = MetricService(self.store, self.secrets)
         short = table_ref.split(".")[-1]
@@ -642,7 +643,7 @@ class ProfilerService:
 
         starts: dict[str, int] = {}
         for r in rows(f'SELECT {day_from} AS d, COUNT(*) AS v FROM {table_sql} '
-                      f'WHERE "{eff_from}" >= \'{ws}\' GROUP BY {day_from}') or []:
+                      f'WHERE "{eff_from}" >= {ws} GROUP BY {day_from}') or []:
             d = to_day(r[0])
             if d:
                 starts[d] = int(r[1] or 0)
@@ -651,15 +652,15 @@ class ProfilerService:
         baseline_starts = baseline_ends = 0
         if active_metric is not None:
             day_to = scd2_day_expr(dialect, eff_to)
-            tomorrow = (today + timedelta(days=1)).isoformat()
+            tomorrow = scd2_date_lit(dialect, (today + timedelta(days=1)).isoformat())
             for r in rows(f'SELECT {day_to} AS d, COUNT(*) AS v FROM {table_sql} '
-                          f'WHERE "{eff_to}" >= \'{ws}\' AND "{eff_to}" < \'{tomorrow}\' '
+                          f'WHERE "{eff_to}" >= {ws} AND "{eff_to}" < {tomorrow} '
                           f'GROUP BY {day_to}') or []:
                 d = to_day(r[0])
                 if d:
                     ends[d] = int(r[1] or 0)
-            bs = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_from}" < \'{ws}\'')
-            be = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_to}" < \'{ws}\'')
+            bs = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_from}" < {ws}')
+            be = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_to}" < {ws}')
             baseline_starts = int((bs[0][0] if bs else 0) or 0)
             baseline_ends = int((be[0][0] if be else 0) or 0)
 
