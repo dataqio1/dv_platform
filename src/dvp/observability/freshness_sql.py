@@ -18,7 +18,14 @@ from datetime import datetime
 _VW_SUFFIX = re.compile(r"_VW$", re.IGNORECASE)
 _ANGLE_TOKEN = re.compile(r"<([A-Za-z_]+)>")
 _BRACE_TOKEN = re.compile(r"\{([A-Za-z_]+)\}")
-_BATCH_IDS_TOKEN = re.compile(r"<batch_ids>|\{batch_ids\}", re.IGNORECASE)
+# The batch-ids placeholder — flexible so authors aren't tripped by case or a missing 's':
+# <batch_ids>, <batch_id>, <BATCH_ID>, {batch_ids}, {batch_id} (optional surrounding spaces).
+_BATCH_IDS_TOKEN = re.compile(r"[<{]\s*batch_ids?\s*[>}]", re.IGNORECASE)
+
+
+def has_batch_token(sql: str | None) -> bool:
+    """True when the SQL contains the batch-ids placeholder → it's a batch-control query."""
+    return bool(_BATCH_IDS_TOKEN.search(sql or ""))
 
 
 def base_table_name(object_name: str) -> str:

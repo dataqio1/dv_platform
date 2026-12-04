@@ -22,6 +22,7 @@ from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.models import Connection, DQRule, MetadataConvention, Monitor
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
+from dvp.observability.freshness_sql import has_batch_token
 from dvp.observability.observability_service import ProfilerService, RuleEvaluationService
 from dvp.observability.service import RuleService, _rule_dict
 
@@ -106,15 +107,23 @@ class MonitorRunner:
             wm = monitor.watermark_column
             lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = _freshness_source(monitor)
-            freshness_cfg = (monitor.alert_policy or {}).get("freshness") or {}
-            if not freshness_cfg.get("sql"):
-                # Fall back to the ETL-tool (convention) declared freshness — the YAML is the source
-                # of truth, so a tool's control-table query applies to every monitor using it.
-                for cid in (monitor.metadata_convention_ids or []):
-                    conv = s.get(MetadataConvention, cid)
-                    if conv and (conv.freshness or {}).get("sql"):
-                        freshness_cfg = conv.freshness
-                        break
+            # Freshness config: the ETL-tool (convention) YAML is the source of truth for
+            # batch_control (full columns + sql); a monitor-level sql is the older per-monitor
+            # custom_sql override. The convention's batch_control wins so a stray monitor-level
+            # sql can't shadow it (and send an unsubstituted <batch_ids> to the warehouse).
+            monitor_fresh = (monitor.alert_policy or {}).get("freshness") or {}
+            conv_fresh: dict = {}
+            for cid in (monitor.metadata_convention_ids or []):
+                conv = s.get(MetadataConvention, cid)
+                if conv and (conv.freshness or {}).get("sql"):
+                    conv_fresh = conv.freshness
+                    break
+            if conv_fresh.get("source") == "batch_control":
+                freshness_cfg = conv_fresh
+            elif monitor_fresh.get("sql"):
+                freshness_cfg = monitor_fresh
+            else:
+                freshness_cfg = conv_fresh
 
         summary = {
             "monitor_id": monitor_id,
@@ -135,7 +144,11 @@ class MonitorRunner:
             # Fully YAML-driven: batch_control keys the lookup by batch id and derives last-load +
             # cadence; custom_sql keys by table name. Overrides the on-table watermark/auto result.
             src = (freshness_cfg or {}).get("source")
-            if src == "batch_control":
+            fsql = (freshness_cfg or {}).get("sql") or ""
+            # Any SQL with a <batch_ids> token IS a batch-control query (it needs the table's batch
+            # ids injected), regardless of the `source` label or where the sql was authored — so it
+            # never reaches the warehouse unsubstituted.
+            if src == "batch_control" or has_batch_token(fsql):
                 bcol = freshness_cfg.get("batch_id_column") or self._table_batch_id_column(ctx, fqn)
                 self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, bcol)
             elif src == "custom_sql":
@@ -426,6 +439,13 @@ class MonitorRunner:
         if not sql:
             return
         rendered = render_freshness_sql(sql, object_name=name, schema=schema, database=database)
+        if has_batch_token(rendered):
+            # A batch-id query in the wrong slot — don't send an unsubstituted token to the warehouse.
+            observation["freshness_gap"] = (
+                "Freshness SQL uses a <batch_ids> token — set the ETL tool's freshness source to "
+                "batch_control (it keys the lookup by batch id), not a table-name query."
+            )
+            return
         try:
             res = connector.execute(rendered)
         except Exception as exc:  # noqa: BLE001

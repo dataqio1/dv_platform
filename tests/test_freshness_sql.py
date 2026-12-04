@@ -65,6 +65,16 @@ def test_render_batch_ids_injects_in_list():
     assert render_batch_ids("IN (<batch_ids>)", []) == "IN (NULL)"
 
 
+def test_batch_token_is_flexible_about_case_and_plural():
+    from dvp.observability.freshness_sql import has_batch_token
+
+    for tok in ("<batch_ids>", "<batch_id>", "<BATCH_ID>", "{batch_ids}", "{ batch_id }"):
+        sql = f"IN ({tok})"
+        assert has_batch_token(sql), tok
+        assert render_batch_ids(sql, [7, 8]) == "IN (7, 8)", tok
+    assert not has_batch_token("IN (SELECT id FROM x)")
+
+
 def test_completed_loads_keeps_only_C_and_dedups_reruns():
     cols = ["INGEST_BATCH_ID", "BATCH_START_TS", "BATCH_END_TS", "STATUS"]
     rows = [
