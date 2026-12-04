@@ -537,6 +537,10 @@ class ProfilerService:
                                       lookback_days, connection_id)
         except Exception:  # noqa: BLE001
             _log.warning("scd2_volume_backfill_failed", exc_info=True)
+        try:
+            self.backfill_scd2_quality(ctx, monitor_id, table_ref, connector, ref, lookback_days)
+        except Exception:  # noqa: BLE001
+            _log.warning("scd2_quality_backfill_failed", exc_info=True)
         return result
 
     def backfill_scd2_volume(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
@@ -710,6 +714,138 @@ class ProfilerService:
             "metrics": [new_metric["name"]] + ([active_metric["name"]] if active_metric else []),
         }
 
+    def backfill_scd2_quality(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
+                              lookback_days) -> dict:
+        """Seed ~lookback_days of QUALITY (score + per-column null-rate / distinct) and DQ-rule history
+        for an SCD2 table, from each day's daily-load rows (effective_from = that day). Efficient: ONE
+        grouped query for quality across all columns, and ONE grouped query per per-row DQ rule — not a
+        query per day. Best-effort + idempotent (skips once seeded, bails on query failure). Rule types
+        that don't fold into a per-day GROUP BY (unique, scd2_*, custom_sql, freshness) are NOT
+        backfilled — they accrue from daily runs — and are reported in `skipped_rules`."""
+        from datetime import date as _date
+
+        from dvp.observability.evaluator import DAY_GROUPABLE_RULE_TYPES, build_sql
+        from dvp.services.table_metadata import TableMetadataService, scd2_date_lit, scd2_day_expr
+
+        meta = TableMetadataService(self.store).resolve(ctx, table_ref)
+        if meta.get("load_pattern") != "scd2":
+            return {"backfilled": 0, "reason": "not scd2"}
+        eff_from = meta.get("effective_from_column")
+        if not eff_from:
+            return {"backfilled": 0, "reason": "no effective_from_column"}
+
+        dialect = getattr(connector, "dialect", "sqlite")
+        table_sql = connector.sql_ref(ref) if hasattr(connector, "sql_ref") else ref.fqn()
+        day_from = scd2_day_expr(dialect, eff_from)
+        lookback = int(lookback_days or 30)
+        window_start = utcnow().date() - timedelta(days=lookback - 1)
+        ws = scd2_date_lit(dialect, window_start.isoformat())
+
+        # Idempotency gate: a backfilled quality point carries a `backfill` tag (live runs don't).
+        with self.store.session(ctx) as s:
+            seen = s.execute(
+                select(Metric.tags).where(
+                    Metric.group_id == ctx.group_id,
+                    Metric.table_ref == table_ref,
+                    Metric.name == P.M_QUALITY_SCORE,
+                )
+            ).all()
+        if any((t or {}).get("monitor_id") == monitor_id and (t or {}).get("backfill") for (t,) in seen):
+            return {"backfilled": 0, "reason": "already seeded"}
+
+        def q_rows(sql: str):
+            try:
+                return connector.execute(sql).rows
+            except Exception:  # noqa: BLE001 — a failed query skips that part, never the run
+                _log.warning("scd2_quality_backfill_query_failed", exc_info=True)
+                return None
+
+        def to_day(v):  # noqa: ANN001
+            if v is None:
+                return None
+            if isinstance(v, datetime):
+                return v.date()
+            if isinstance(v, _date):
+                return v
+            try:
+                return _date.fromisoformat(str(v)[:10])
+            except ValueError:
+                return None
+
+        def captured(d):  # noqa: ANN001
+            return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+        cols = [c.name for c in connector.get_schema(ref)]
+        written = 0
+
+        # ---- QUALITY + DISTRIBUTION: ONE grouped query (count + null + distinct per column/day) ----
+        if cols:
+            sel = [f"{day_from} AS d", "COUNT(*) AS n"]
+            for c in cols:
+                sel.append(f'SUM(CASE WHEN "{c}" IS NULL THEN 1 ELSE 0 END)')
+                sel.append(f'COUNT(DISTINCT "{c}")')
+            rows = q_rows(f'SELECT {", ".join(sel)} FROM {table_sql} '
+                          f'WHERE "{eff_from}" >= {ws} GROUP BY {day_from}')
+            if rows is None:
+                return {"backfilled": 0, "reason": "quality query failed"}
+            with self.store.session(ctx) as s:
+                for r in rows:
+                    d = to_day(r[0])
+                    n = int(r[1] or 0)
+                    if d is None or n == 0:
+                        continue
+                    ts = captured(d)
+                    null_rates = []
+                    for i, c in enumerate(cols):
+                        nr = int(r[2 + 2 * i] or 0) / n
+                        null_rates.append(nr)
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=c)
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
+                                        round(int(r[3 + 2 * i] or 0) / n, 6), column=c)
+                        written += 2
+                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_QUALITY_SCORE,
+                                    round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
+                    written += 1
+
+        # ---- DQ RULES: ONE grouped query per per-row rule, over the window's daily-load rows ----
+        rsvc = RuleEvaluationService(self.store)
+        with self.store.session(ctx) as s:
+            rule_dicts = [
+                _rule_dict(r)
+                for r in s.scalars(
+                    select(DQRule).where(
+                        DQRule.monitor_id == monitor_id,
+                        DQRule.group_id == ctx.group_id,
+                        DQRule.is_deleted == False,  # noqa: E712
+                    )
+                ).all()
+            ]
+        win_sql = f'(SELECT * FROM {table_sql} WHERE "{eff_from}" >= {ws}) sub'
+        skipped: list[str] = []
+        for rd in rule_dicts:
+            if rd.get("state") not in ("enabled", "active") or rd.get("table_ref") not in (None, table_ref):
+                continue
+            if rd["type"] not in DAY_GROUPABLE_RULE_TYPES:
+                skipped.append(rd["name"])  # not per-day-groupable — accrues from daily runs
+                continue
+            try:
+                sql = build_sql(rd, win_sql, dialect=dialect, day_expr=day_from)
+            except Exception:  # noqa: BLE001
+                skipped.append(rd["name"])
+                continue
+            for r in q_rows(sql) or []:
+                d = to_day(r[0])
+                if d is None:
+                    continue
+                rsvc.record_result(ctx, monitor_id, rd["id"], {
+                    "ts": captured(d).isoformat(), "table_ref": table_ref,
+                    "metric_value": None if r[1] is None else float(r[1]),
+                })
+                written += 1
+        if skipped:
+            _log.info("scd2_quality_backfill_skipped_rules", rules=skipped)
+        return {"backfilled": written, "skipped_rules": skipped}
+
     # ----- helpers -----
     @staticmethod
     def _load_monitor(s, ctx, monitor_id):  # noqa: ANN001
@@ -732,6 +868,17 @@ class ProfilerService:
         if run and isinstance(run.ruleset_snapshot, dict):
             return run.ruleset_snapshot.get("columns")
         return None
+
+    @staticmethod
+    def _bf_metric(s, ctx, ts, table_ref, monitor_id, name, value, column=None):  # noqa: ANN001
+        """Write a Metric row tagged `backfill` (so the backfill can gate on it and not double-seed).
+        Otherwise identical to `_metric` — the column-history/pillar reads match on monitor_id/column
+        and ignore the extra tag."""
+        tags = {"monitor_id": monitor_id, "backfill": True}
+        if column is not None:
+            tags["column"] = column
+        s.add(Metric(org_id=ctx.org_id, group_id=ctx.group_id, ts=ts, table_ref=table_ref,
+                     name=name, value=value, tags=tags))
 
     @staticmethod
     def _metric(s, ctx, ts, table_ref, monitor_id, name, value, column=None, approx=False):  # noqa: ANN001
