@@ -119,6 +119,68 @@ def test_scd2_backfill_seeds_both_volume_series(client):
     assert {p["value"] for p in vol["daily"]} == {2.0}  # 2 new rows every day
 
 
+QCOLS = [
+    {"name": "CUSTOMER_ID", "data_type": "NUMBER", "nullable": False},
+    {"name": "EMAIL", "data_type": "VARCHAR", "nullable": True},
+    {"name": "SRC_EFF_START_TMSP", "data_type": "DATE", "nullable": False},
+    {"name": "SRC_EFF_END_TMSP", "data_type": "DATE", "nullable": False},
+]
+
+
+def test_scd2_backfill_quality_and_rules(client):
+    # SCD2 table where EMAIL is NULL in exactly 1 of each day's 2 new rows → null_rate(EMAIL)=0.5/day
+    # and a not_null(EMAIL) rule violates once/day. Backfill should seed ~30 days of quality + column
+    # distribution + rule history in one grouped query each.
+    today = datetime.now(UTC).date()
+    window_start = today - timedelta(days=LOOKBACK - 1)
+    rows, cid = [], 0
+    for i in range(LOOKBACK):
+        d = (window_start + timedelta(days=i)).isoformat()
+        cid += 1
+        rows.append({"CUSTOMER_ID": cid, "EMAIL": f"u{cid}@x.com", "SRC_EFF_START_TMSP": d, "SRC_EFF_END_TMSP": ACTIVE})
+        cid += 1
+        rows.append({"CUSTOMER_ID": cid, "EMAIL": None, "SRC_EFF_START_TMSP": d, "SRC_EFF_END_TMSP": ACTIVE})
+
+    cidn = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "qdw", "auth_method": "none",
+        "coordinates": {"database": "DW", "schema": "GOLD", "tables": {"CUSTOMER_DIM": {"columns": QCOLS, "rows": rows}}},
+    }).json()["data"]["id"]
+    table_ref = "DW.GOLD.CUSTOMER_DIM"
+    client.put(f"{API}/table-metadata/{table_ref}", json={
+        "load_pattern": "scd2", "effective_from_column": "SRC_EFF_START_TMSP",
+        "effective_to_column": "SRC_EFF_END_TMSP", "active_mode": "end_date",
+        "high_date_value": ACTIVE, "open_end_is_null": False,
+    })
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cidn, "name": "q", "scope": {"database": "DW", "schema": "GOLD", "tables": ["CUSTOMER_DIM"]},
+        "lookback_days": LOOKBACK,
+    }).json()["data"]["id"]
+    # A per-row DQ rule (groupable) BEFORE the run, so the backfill picks it up.
+    rid = client.post(f"{API}/monitors/{mid}/rules", json={
+        "name": "email_not_null", "type": "not_null", "table_ref": table_ref,
+        "columns": ["EMAIL"], "config": {"threshold": 0}, "severity": "warning",
+    }).json()["data"]["id"]
+
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+
+    # Quality pillar: ~30 days, not 1.
+    q = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/quality/history").json()["data"]
+    assert len(q["points"]) >= LOOKBACK - 1
+    assert q["points"][0]["value"] == 87.5  # 4 cols, only EMAIL 50% null → 100*(1-0.5/4)
+
+    # Column distribution: EMAIL null-rate + distinct series over ~30 days.
+    ch = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/columns/EMAIL/history").json()["data"]
+    nulls = ch["metrics"].get("quality.null_rate", [])
+    assert len(nulls) >= LOOKBACK and {round(p["value"], 1) for p in nulls} == {0.5}
+    assert len(ch["metrics"].get("quality.distinct_ratio", [])) >= LOOKBACK
+
+    # DQ-rule history: ~30 backfilled daily results (1 violation/day), plus the live full-table run.
+    rh = client.get(f"{API}/monitors/{mid}/rules/{rid}/history").json()["data"]
+    daily = [p for p in rh["points"] if p["value"] == 1.0]
+    assert len(daily) >= LOOKBACK  # one per backfilled day (not a single point)
+    assert all(p["passed"] is False for p in rh["points"])  # every day has a null → fails threshold 0
+
+
 def test_scd2_backfill_runs_on_monitor_run(client):
     # The create flow kicks off a full monitor run (:run), NOT the :profile endpoint — assert the
     # backfill fires on that path too (regression: the hook used to only be on :profile).

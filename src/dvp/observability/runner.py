@@ -121,14 +121,17 @@ class MonitorRunner:
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
             # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
             # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
+            bref = TableRef(database=database, schema=schema, table=name)
             try:
                 prof.backfill_scd2_volume(
-                    ctx, monitor_id, fqn, backfill_conn,
-                    TableRef(database=database, schema=schema, table=name),
-                    lookback_days, connection_id,
+                    ctx, monitor_id, fqn, backfill_conn, bref, lookback_days, connection_id,
                 )
             except Exception:  # noqa: BLE001
                 _log.warning("scd2_volume_backfill_failed", exc_info=True)
+            try:
+                prof.backfill_scd2_quality(ctx, monitor_id, fqn, backfill_conn, bref, lookback_days)
+            except Exception:  # noqa: BLE001
+                _log.warning("scd2_quality_backfill_failed", exc_info=True)
             rcount = 0
             for rd in rule_dicts:
                 if rd["state"] not in _ACTIVE_STATES:
