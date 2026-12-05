@@ -457,6 +457,8 @@ export default function TableObservability() {
   const [dailyVol, setDailyVol] = useState<HistoryPoint[] | null>(null);
   // Freshness as "load time-of-day": each completed load plotted at its clock time (loaded at 05:15).
   const [freshLoads, setFreshLoads] = useState<HistoryPoint[] | null>(null);
+  // Activity timeline is collapsed by default (it's supplementary context, not the headline).
+  const [timelineOpen, setTimelineOpen] = useState(false);
   // A chart the user clicked to view enlarged (title + series).
   const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean; format?: "number" | "duration" | "clock" } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
@@ -1067,24 +1069,41 @@ export default function TableObservability() {
         };
         return (
           <Card className="p-5">
-            <h3 className="mb-4 text-sm font-semibold text-navy">Activity timeline</h3>
-            <ol className="relative space-y-4 border-l border-slate-200 pl-5">
-              {events.map((e, idx) => (
-                <li key={idx} className="relative">
-                  <span className={`absolute -left-[22px] top-1 h-2.5 w-2.5 rounded-full ring-2 ring-white ${TONE_DOT[e.tone]}`} />
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-sm font-medium text-navy">{e.title}</span>
-                    <span className="shrink-0 text-[11px] text-slate-400">
-                      {new Date(e.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {relTime(e.ts)}
-                    </span>
-                  </div>
-                  {e.detail && <div className="text-xs text-slate-500">{e.detail}</div>}
-                </li>
-              ))}
-            </ol>
-            <p className="mt-4 text-[11px] text-slate-400">
-              Built from incidents and detected anomalies. Schema-change and per-run events will appear here as they're recorded.
-            </p>
+            <button
+              onClick={() => setTimelineOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-left"
+              aria-expanded={timelineOpen}
+            >
+              <h3 className="flex items-center gap-2 text-sm font-semibold text-navy">
+                <span className="text-slate-400">{timelineOpen ? "▾" : "▸"}</span>
+                Activity timeline
+                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500">{events.length}</span>
+              </h3>
+              {!timelineOpen && (
+                <span className="text-[11px] text-slate-400">latest: {events[0].title} · {relTime(events[0].ts)}</span>
+              )}
+            </button>
+            {timelineOpen && (
+              <>
+                <ol className="relative mt-4 space-y-4 border-l border-slate-200 pl-5">
+                  {events.map((e, idx) => (
+                    <li key={idx} className="relative">
+                      <span className={`absolute -left-[22px] top-1 h-2.5 w-2.5 rounded-full ring-2 ring-white ${TONE_DOT[e.tone]}`} />
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="text-sm font-medium text-navy">{e.title}</span>
+                        <span className="shrink-0 text-[11px] text-slate-400">
+                          {new Date(e.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {relTime(e.ts)}
+                        </span>
+                      </div>
+                      {e.detail && <div className="text-xs text-slate-500">{e.detail}</div>}
+                    </li>
+                  ))}
+                </ol>
+                <p className="mt-4 text-[11px] text-slate-400">
+                  Built from incidents and detected anomalies. Schema-change and per-run events will appear here as they're recorded.
+                </p>
+              </>
+            )}
           </Card>
         );
       })()}
