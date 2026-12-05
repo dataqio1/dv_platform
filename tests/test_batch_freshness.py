@@ -98,3 +98,42 @@ def test_batch_control_freshness_and_cadence(client):
     assert lt and len(lt) >= 2, hist
     assert all("batch_id" in r for r in lt) and lt[-1]["batch_id"] in (103, "103")
     assert any(r.get("duration_seconds") for r in lt)  # begin/end present → duration computed
+
+
+def test_batch_control_quality_backfilled_per_load_day(client):
+    # 5 daily batches; a column's nulls climb each day -> per-load-day Quality history trends down,
+    # instead of a single point. Keyed by batch id (the batch's load day), one grouped query.
+    days = ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]
+    o_cols = [
+        {"name": "ORDER_ID", "data_type": "NUMBER", "nullable": False},
+        {"name": "INGEST_BATCH_ID", "data_type": "NUMBER", "nullable": False},
+        {"name": "AMOUNT", "data_type": "NUMBER", "nullable": True},
+    ]
+    orders, control, oid = [], [], 0
+    for i, day in enumerate(days):
+        bid = 2000 + i
+        control.append({"INGEST_BATCH_ID": bid, "BATCH_START_TS": f"{day}T05:00:00",
+                        "BATCH_END_TS": f"{day}T05:30:00", "STATUS": "C"})
+        for j in range(4):
+            oid += 1
+            orders.append({"ORDER_ID": oid, "INGEST_BATCH_ID": bid, "AMOUNT": None if j < i else oid})
+
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "bq", "auth_method": "none",
+        "coordinates": {"database": "DW", "schema": "GOLD", "tables": {
+            "ORD": {"columns": o_cols, "rows": orders},
+            "BATCH_CONTROL": {"columns": CTL_COLS, "rows": control}}},
+    }).json()["data"]["id"]
+    conv = client.post(f"{API}/metadata-conventions", json={
+        "name": "DEF", "roles": {"batch_id": "INGEST_BATCH_ID"}, "freshness": FRESHNESS,
+    }).json()["data"]["id"]
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "q", "scope": {"database": "DW", "schema": "GOLD", "tables": ["ORD"]},
+        "metadata_convention_ids": [conv],
+    }).json()["data"]["id"]
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+
+    q = client.get(f"{API}/monitors/{mid}/tables/DW.GOLD.ORD/pillars/quality/history").json()["data"]
+    assert len(q["points"]) >= 5, q  # one per load day (not a single point)
+    # Nulls climb over the days -> quality declines (first day better than the last backfilled day).
+    assert q["points"][0]["value"] > q["points"][4]["value"], q["points"]
