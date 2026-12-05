@@ -98,3 +98,27 @@ def test_catalog_is_internally_consistent():
             assert s["type"] in {"deviation", "monotonic", "growth"}
             for p in s.get("params", []):
                 assert "default" in p and "label" in p
+
+
+def test_acknowledge_is_idempotent_no_duplicate_metric_or_rules(client):
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "c2", "auth_method": "none",
+        "coordinates": {"database": "DWH", "schema": "PUBLIC",
+                        "tables": {"ORDERS": {"columns": [{"name": "ID", "data_type": "NUMBER"}],
+                                              "rows": [{"ID": 1}]}}}}).json()["data"]["id"]
+    mon = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "obs2", "scope": {"schema": "PUBLIC", "tables": ["ORDERS"]}}).json()["data"]
+    body = {"monitor_id": mon["id"], "table_ref": "ORDERS", "connection_id": cid,
+            "load_pattern": "full_snapshot", "selections": [{"key": "deviation_pct", "params": {}}]}
+
+    first = client.post(f"{API}/metrics/from-table-suggestions", json=body).json()["data"]
+    assert len(first["rules"]) == 1 and first["already_existed"] is False
+    # Clicking "Add" again reuses the same metric and adds no duplicate rule.
+    second = client.post(f"{API}/metrics/from-table-suggestions", json=body).json()["data"]
+    assert second["metric"]["id"] == first["metric"]["id"]
+    assert second["rules"] == [] and second["already_existed"] is True
+    # Exactly one row-count metric, with exactly one rule.
+    metrics = client.get(f"{API}/metrics?monitor_id={mon['id']}").json()["data"]
+    assert sum(1 for m in metrics if m["name"] == "ORDERS row count") == 1
+    full = client.get(f"{API}/metrics/{first['metric']['id']}").json()["data"]
+    assert len(full["rules"]) == 1
