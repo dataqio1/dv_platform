@@ -251,6 +251,44 @@ def infer_freshness(load_epochs: list[float]) -> dict | None:
     }
 
 
+def suggest_schedule(
+    load_epochs: list[float], *, poll_minutes: int = 15, buffer_minutes: int = 20
+) -> dict | None:
+    """Suggest a run schedule (cron) + freshness policy from observed load times.
+
+    For a daily load the monitor should start checking around the typical completion time and keep
+    polling until the data lands (then the deadline policy escalates if it never does) — so the cron
+    runs every `poll_minutes` across the expected window. Sub-daily loads check once per cadence.
+    Returns ``{cron, freshness, description}`` or None when there isn't enough history."""
+    f = infer_freshness(load_epochs)
+    if not f:
+        return None
+    if f.get("mode") == "deadline" and f.get("deadline_time"):
+        th = _parse_hhmm(f.get("typical_time") or f["deadline_time"])
+        dh = _parse_hhmm(f["deadline_time"])
+        if th is None or dh is None:
+            return None
+        grace = int(_f(f.get("grace_minutes"), buffer_minutes))
+        start_h = th[0]
+        end_h = ((dh[0] * 60 + dh[1] + grace) // 60) % 24
+        if start_h == end_h:
+            hours = str(start_h)
+        elif start_h < end_h:
+            hours = f"{start_h}-{end_h}"
+        else:  # window wraps midnight → list both hours
+            hours = f"{start_h},{end_h}"
+        cron = f"*/{poll_minutes} {hours} * * *"
+        desc = (
+            f"Loads ~{f.get('typical_time')} UTC daily — poll every {poll_minutes}m from "
+            f"{start_h:02d}:00, due by {f['deadline_time']} (+{grace}m grace)"
+        )
+        return {"cron": cron, "freshness": f, "description": desc}
+    # Sub-daily: check once per cadence, a buffer past the hour.
+    n = max(1, int(_f(f.get("cadence_hours"), 6)))
+    cron = f"{buffer_minutes % 60} */{n} * * *"
+    return {"cron": cron, "freshness": f, "description": f"Loads every ~{n}h — check every {n}h"}
+
+
 def quality_severity(score: float, policy: dict | None) -> str | None:
     """Severity for a table quality score, or ``None`` when the score is acceptable."""
     q = resolve(policy)["quality"]

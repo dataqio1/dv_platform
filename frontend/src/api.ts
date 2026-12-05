@@ -347,7 +347,14 @@ export const api = {
   profileTable: (monitorId: string, tableRef: string) =>
     call<Record<string, unknown>>("POST", `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}:profile`),
   suggestFreshness: (monitorId: string, tableRef: string) =>
-    call<{ suggestion: Record<string, unknown> | null; loads_observed: number; enough_history: boolean; message: string | null }>(
+    call<{
+      suggestion: Record<string, unknown> | null;
+      // Schedule derived from the load history: a polling cron + the freshness (deadline) policy.
+      schedule: { cron: string; freshness: Record<string, unknown>; description: string } | null;
+      loads_observed: number;
+      enough_history: boolean;
+      message: string | null;
+    }>(
       "GET",
       `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/freshness:suggest`,
     ),

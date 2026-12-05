@@ -1104,8 +1104,12 @@ class TableObservabilityService:
         load_epochs = [float(v) for (_mid, _ts, v, _tags) in rows if v is not None]
         distinct = len({round(e) for e in load_epochs})
         suggestion = alertpolicy.infer_freshness(load_epochs)
+        # A run schedule (cron) + deadline policy derived from the load times: check right after the
+        # data lands and keep polling until it does — the "schedule from historical load time".
+        schedule = alertpolicy.suggest_schedule(load_epochs)
         return {
             "suggestion": suggestion,
+            "schedule": schedule,
             "loads_observed": distinct,
             "enough_history": suggestion is not None,
             "message": (
