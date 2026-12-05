@@ -186,13 +186,19 @@ function RuleRow({
           {points === null ? (
             <Spinner />
           ) : (
-            <TrendChart
-              points={points
-                .filter((p) => p.value != null)
-                .map((p) => ({ ts: p.ts, value: p.value as number }))}
-              color="#0ea5e9"
-              height={160}
-            />
+            <>
+              <div className="mb-1 text-xs text-slate-400">
+                Pass/fail trend — red points are failures{latest?.threshold != null ? "; dashed = threshold" : ""}.
+              </div>
+              <TrendChart
+                points={points
+                  .filter((p) => p.value != null)
+                  .map((p) => ({ ts: p.ts, value: p.value as number, anomaly: !p.passed }))}
+                color="#0ea5e9"
+                height={160}
+                thresholds={latest?.threshold != null ? [{ value: latest.threshold, label: "threshold", color: "#f59e0b" }] : []}
+              />
+            </>
           )}
           <div className="mt-3 flex items-end gap-3">
             <Button onClick={evaluate} disabled={busy}>
