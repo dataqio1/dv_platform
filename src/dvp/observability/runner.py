@@ -140,6 +140,19 @@ class MonitorRunner:
             else:
                 freshness_cfg = conv_fresh
 
+        # In-flight marker so the top-bar bell can show observability runs (not just compares).
+        # A short-lived row (table_ref=None, status="running") — created now, removed when done.
+        marker_id = None
+        try:
+            marker = MonitorRun(org_id=ctx.org_id, group_id=ctx.group_id, monitor_id=monitor_id,
+                                table_ref=None, status="running", started_at=now)
+            with self.store.session(ctx) as s:
+                s.add(marker)
+                s.flush()
+                marker_id = marker.id
+        except Exception:  # noqa: BLE001
+            marker_id = None
+
         summary = {
             "monitor_id": monitor_id,
             "tables": [],
@@ -225,7 +238,39 @@ class MonitorRunner:
                 }
             )
             summary["rules_evaluated"] += rcount
+        # Done → clear the in-flight marker (a crash leaves it, but the bell filters stale markers).
+        if marker_id:
+            try:
+                with self.store.session(ctx) as s:
+                    m = s.get(MonitorRun, marker_id)
+                    if m is not None:
+                        s.delete(m)
+            except Exception:  # noqa: BLE001
+                _log.warning("monitor_run_marker_cleanup_failed", exc_info=True)
         return summary
+
+    def active_runs(self, ctx: TenantContext) -> list[dict]:
+        """Observability monitor runs in flight (for the top-bar bell) — the short-lived markers
+        written by run_monitor. Stale markers (a crashed/killed run) are filtered out by age."""
+        ctx.require(Permission.READ)
+        cutoff = datetime.now(UTC) - timedelta(minutes=30)
+        with self.store.session(ctx) as s:
+            rows = s.execute(
+                select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.started_at, Monitor.name)
+                .join(Monitor, Monitor.id == MonitorRun.monitor_id)
+                .where(
+                    MonitorRun.group_id == ctx.group_id,
+                    MonitorRun.status == "running",
+                    MonitorRun.table_ref.is_(None),
+                    MonitorRun.started_at >= cutoff,
+                )
+                .order_by(MonitorRun.started_at.asc())
+            ).all()
+        return [
+            {"id": r.id, "monitor_id": r.monitor_id, "name": r.name or "monitor",
+             "started_at": r.started_at.isoformat() if r.started_at else None}
+            for r in rows
+        ]
 
     # ----- internals -----
     # ----- sample-based rule generation + dry-run (no persistence) -----
