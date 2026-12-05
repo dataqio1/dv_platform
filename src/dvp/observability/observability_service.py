@@ -1163,7 +1163,9 @@ class TableObservabilityService:
             # last-load metric for other sources (watermark/scd2 — no per-load detail).
             load_times = None
             if pil == P.Pillar.FRESHNESS:
-                run = s.scalars(
+                # Use the most recent run that actually carries batch-control records — a later
+                # plain check/profile (no freshness_loads) must not drop the rich tooltip data.
+                recent = s.scalars(
                     select(MonitorRun)
                     .where(
                         MonitorRun.monitor_id == monitor_id,
@@ -1171,8 +1173,13 @@ class TableObservabilityService:
                         MonitorRun.table_ref == table_ref,
                     )
                     .order_by(MonitorRun.started_at.desc())
-                ).first()
-                recs = (run.ruleset_snapshot or {}).get("freshness_loads") if run else None
+                    .limit(15)
+                ).all()
+                recs = next(
+                    ((r.ruleset_snapshot or {}).get("freshness_loads") for r in recent
+                     if (r.ruleset_snapshot or {}).get("freshness_loads")),
+                    None,
+                )
                 if recs:
                     cutoff = utcnow() - timedelta(days=since_days) if since_days else None
                     load_times = []
