@@ -115,16 +115,38 @@ class MetricService:
             raise ValidationError("no valid suggestions selected",
                                   details={"load_pattern": load_pattern})
 
-        # One row-count metric per table drives all its baseline rules.
+        # One row-count metric per table drives all its baseline rules. Idempotent: reuse an
+        # existing one (and skip rules already on it) so clicking "Add" again doesn't duplicate.
         table = table_ref.split(".")[-1]
-        query = f'SELECT COUNT(*) AS v FROM {table_ref}'
-        md = self.create(
-            ctx, name=f"{table} row count", source_type="sql", connection_id=connection_id,
-            source_config={"query": query, "value_column": "v"}, monitor_id=monitor_id,
-            description=f"Auto-created from the {load_pattern} load-pattern suggestions for {table_ref}",
-        )
+        name = f"{table} row count"
+        with self.store.session(ctx) as s:
+            existing = s.scalar(
+                select(MetricDefinition).where(
+                    MetricDefinition.group_id == ctx.group_id,
+                    MetricDefinition.monitor_id == monitor_id,
+                    MetricDefinition.name == name,
+                )
+            )
+            existing_id = existing.id if existing else None
+            existing_rule_names = (
+                {r.name for r in s.scalars(
+                    select(MetricRule).where(MetricRule.metric_def_id == existing_id)
+                ).all()}
+                if existing_id else set()
+            )
+        if existing_id:
+            md = self.get(ctx, existing_id)
+        else:
+            query = f'SELECT COUNT(*) AS v FROM {table_ref}'
+            md = self.create(
+                ctx, name=name, source_type="sql", connection_id=connection_id,
+                source_config={"query": query, "value_column": "v"}, monitor_id=monitor_id,
+                description=f"Auto-created from the {load_pattern} load-pattern suggestions for {table_ref}",
+            )
         rules = []
         for sel, spec in chosen:
+            if spec["label"] in existing_rule_names:
+                continue  # already added → skip
             cfg = {**(spec.get("config") or {})}
             for p in spec.get("params", []):
                 key = p["key"]
@@ -133,7 +155,7 @@ class MetricService:
                 ctx, md["id"], name=spec["label"], type=spec["type"], config=cfg,
                 severity=sel.get("severity", spec.get("severity", "warn")),
             ))
-        return {"metric": md, "rules": rules}
+        return {"metric": md, "rules": rules, "already_existed": existing_id is not None}
 
     # ----------------------------- rules -----------------------------
     def add_rule(self, ctx: TenantContext, metric_id: str, *, name: str, type: str, config: dict, severity: str = "warn", origin: str = "user") -> dict:
