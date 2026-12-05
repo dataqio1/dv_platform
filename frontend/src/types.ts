@@ -546,6 +546,9 @@ export interface HistoryPoint {
   anomaly?: boolean;
   direction?: string;
   score?: number;
+  // Freshness "load time-of-day" troubleshooting fields (shown in the tooltip).
+  batchId?: string | number | null;
+  durationSec?: number | null;
 }
 
 export interface ColumnStat {

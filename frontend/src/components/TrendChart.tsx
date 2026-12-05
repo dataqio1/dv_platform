@@ -46,6 +46,8 @@ export function TrendChart({
     lo: hasBand ? (p.lo ?? null) : null,
     span: hasBand && p.lo != null && p.hi != null ? p.hi - p.lo : null,
     anomaly: p.anomaly ? p.value : null,
+    batchId: p.batchId ?? null,
+    durationSec: p.durationSec ?? null,
   }));
   const single = data.length === 1;
   const gid = `g-${color.replace("#", "")}`;
@@ -87,6 +89,22 @@ export function TrendChart({
     return `${String(((hh % 24) + 24) % 24).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   };
   const fmtVal = format === "duration" ? fmtDuration : format === "clock" ? fmtClock : fmtNum;
+  // Rich tooltip for the freshness "load time-of-day" chart: batch id, finished/started clock time,
+  // run duration, and a late flag — so a spike is diagnosable without leaving the chart.
+  const clockTip = (p: { active?: boolean; payload?: { payload: Record<string, unknown> }[] }) => {
+    if (!p.active || !p.payload?.length) return null;
+    const d = p.payload[0].payload as { value: number; ts: string; batchId?: unknown; durationSec?: number | null; anomaly?: number | null };
+    const started = d.durationSec != null ? (d.value - d.durationSec / 3600 + 24) % 24 : null;
+    return (
+      <div className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs shadow-md">
+        {d.batchId != null && <div className="font-medium text-navy">Batch {String(d.batchId)}</div>}
+        <div className="text-slate-600">Finished <b className="text-navy">{fmtClock(d.value)}</b> · {d.ts}</div>
+        {started != null && <div className="text-slate-500">Started {fmtClock(started)}</div>}
+        {d.durationSec != null && <div className="text-slate-500">Ran {fmtDuration(d.durationSec)}</div>}
+        {d.anomaly != null && <div className="font-medium text-rose-600">⚠ late vs typical</div>}
+      </div>
+    );
+  };
   return (
     <ResponsiveContainer width="100%" height={height}>
       <ComposedChart data={data} margin={sparkline ? { top: 2, right: 2, bottom: 0, left: 2 } : { top: 8, right: 12, bottom: 0, left: 0 }}>
@@ -100,7 +118,8 @@ export function TrendChart({
         {!sparkline && <XAxis dataKey="ts" tick={{ fontSize: 11 }} stroke="#94a3b8" />}
         {!sparkline && <YAxis domain={domain} tickFormatter={fmtVal} tick={{ fontSize: 11 }} stroke="#94a3b8" width={52} />}
         {sparkline && <YAxis domain={domain} hide />}
-        {!sparkline && <Tooltip formatter={(v: number | string) => fmtVal(Number(v))} />}
+        {!sparkline && format === "clock" && <Tooltip content={clockTip as never} />}
+        {!sparkline && format !== "clock" && <Tooltip formatter={(v: number | string) => fmtVal(Number(v))} />}
         {!sparkline && thresholds.map((t, i) => (
           <ReferenceLine
             key={i}
@@ -134,7 +153,7 @@ export function TrendChart({
           dot={sparkline ? false : single ? { r: 4, fill: color } : { r: 2 }}
           isAnimationActive={false}
         />
-        {hasBand && (
+        {(hasBand || data.some((d) => d.anomaly != null)) && (
           <Scatter dataKey="anomaly" fill="#ef4444" shape="circle" isAnimationActive={false} />
         )}
       </ComposedChart>
