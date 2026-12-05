@@ -11,15 +11,15 @@ in-memory `local` SQLite connector in dev/tests (no mocks).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
 from dvp.core.logging import get_logger
 from dvp.core.tenancy import Permission, TenantContext
-from dvp.db.models import Connection, DQRule, MetadataConvention, Monitor
+from dvp.db.models import Connection, DQRule, MetadataConvention, Monitor, MonitorRun
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
 from dvp.observability.freshness_sql import has_batch_token
@@ -89,6 +89,21 @@ class MonitorRunner:
             monitor = s.get(Monitor, monitor_id)
             if monitor is None or monitor.group_id != ctx.group_id:
                 raise NotFoundError("monitor not found", details={"id": monitor_id})
+            # Full column profile (scores Quality) on the first run and at most once a day thereafter;
+            # otherwise a cheap check. So a new monitor shows real health immediately (no "Learning")
+            # and Quality keeps refreshing daily, without extra config.
+            if mode != "full":
+                last_full = s.scalar(
+                    select(func.max(MonitorRun.started_at)).where(
+                        MonitorRun.monitor_id == monitor_id,
+                        MonitorRun.group_id == ctx.group_id,
+                        MonitorRun.query_shape == "full_profile",
+                    )
+                )
+                if last_full is not None and last_full.tzinfo is None:
+                    last_full = last_full.replace(tzinfo=UTC)
+                if last_full is None or (now - last_full) >= timedelta(hours=20):
+                    mode = "full"
             conn_info = self._conn_info(s, monitor)
             conn_info["secret"] = self._secret(ctx, conn_info)
             tables = monitor.scope.get("tables") or self._list_tables(conn_info)
