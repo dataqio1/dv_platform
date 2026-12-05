@@ -18,6 +18,7 @@ import {
 import { Combobox, TablePicker } from "../components/Combobox";
 import { TableLoadConfigRow, BulkApplyPanel, patternToLoadType, type PatternSpecs } from "../components/TableLoadConfig";
 import { LoadTypeDetectionTable } from "../components/LoadTypeDetectionTable";
+import { SourceIcon, sourceLabel as sourceTypeLabel } from "../components/SourceIcon";
 
 type CatalogTable = { name: string; type: string };
 const STEPS = ["Select data", "Configure checks", "Review"];
@@ -403,12 +404,12 @@ export default function CreateMonitor() {
 
   if (connections === null || !editLoaded) return <Spinner />;
 
-  const sourceLabel = selected ? `${selected.name} · ${selected.source_type}` : "—";
+  const sourceLabel = selected ? `${selected.name} · ${sourceTypeLabel(selected.source_type)}` : "—";
   const contextCard = (
     <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
       <div className="flex items-center gap-3">
         <span className="grid h-9 w-9 place-items-center rounded-lg bg-teal/10 text-teal-600">
-          <Icon name="observability" className="h-5 w-5" />
+          {selected ? <SourceIcon type={selected.source_type} className="h-5 w-5" /> : <Icon name="observability" className="h-5 w-5" />}
         </span>
         <div>
           <div className="font-semibold text-navy">{name}</div>

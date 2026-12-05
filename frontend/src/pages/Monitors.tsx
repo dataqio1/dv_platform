@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from "../types";
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
+import { SourceIcon } from "../components/SourceIcon";
 import { PILLARS, annotateTables, fmtWhen, tableStanding } from "./MonitorDetail";
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -132,6 +133,7 @@ export default function Monitors() {
         m,
         d,
         source: sourceLabel(conn?.source_type),
+        sourceType: conn?.source_type,
         schema: m.scope?.schema ?? (m.scope?.database ?? "—"),
         open: openByMonitor[m.id] ?? 0,
         owner: m.source_system || m.layer || "—",
@@ -276,7 +278,7 @@ export default function Monitors() {
             ) : sorted.length === 0 ? (
               <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No monitors match.</td></tr>
             ) : (
-              sorted.map(({ m, d, source, schema, open, owner }) => (
+              sorted.map(({ m, d, source, sourceType, schema, open, owner }) => (
                 <tr
                   key={m.id}
                   onClick={() => nav(`/observability/${m.id}`)}
@@ -296,7 +298,12 @@ export default function Monitors() {
                       <Pill tone={d.tone}>{d.label}</Pill>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-slate-600">{source}</td>
+                  <td className="px-4 py-3 text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <SourceIcon type={sourceType} className="h-4 w-4 shrink-0" />
+                      {source}
+                    </span>
+                  </td>
                   <td className="px-4 py-3 text-slate-600">{schema}</td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600">{d.assets}</td>
                   <td className="px-4 py-3 text-right tabular-nums">
