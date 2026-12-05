@@ -87,7 +87,13 @@ class FreshnessPolicy(BaseModel):
     `file_arrival` = newest file's last-modified time (S3/local files); `auto` =
     watermark when a column is set, else file arrival when the connector supports it."""
 
-    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival"])
+    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival", "custom_sql"])
+    # Custom freshness: read the load time from a separate control/audit table. `sql` runs per table
+    # with the object name substituted (<table_name> → base table, _VW trimmed); the returned row's
+    # `end_column` is the last load, `begin_column` kept as context. Used when source=custom_sql.
+    sql: str | None = Field(default=None, description="Monitor-level control-table freshness query")
+    begin_column: str | None = Field(default=None, examples=["BATCH_START_TS"])
+    end_column: str | None = Field(default=None, examples=["BATCH_END_TS"])
     mode: str = Field(default="staleness", examples=["staleness", "deadline"])
     cadence_hours: float = Field(default=24, gt=0, description="How often new data is expected")
     warn_after_hours: float = Field(default=24, gt=0, description="Warn when data older than this")
@@ -557,6 +563,9 @@ class MetadataConventionCreate(BaseModel):
     name: str = Field(examples=["IDMC-CDC", "S3-Loader"])
     roles: dict = Field(examples=[{"updated_at": "AUDIT_UPDATE_TS", "batch_id": "TASK_RUN_ID"}])
     scd2: dict | None = None
+    freshness: dict | None = Field(
+        default=None, examples=[{"begin_column": "BATCH_START_TS", "end_column": "BATCH_END_TS"}]
+    )
 
 
 class MetadataConventionUpdate(BaseModel):

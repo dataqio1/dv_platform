@@ -142,6 +142,17 @@ export interface MetadataConvention {
   name: string;
   roles: Record<string, string>;
   scd2?: Record<string, unknown> | null;
+  // Control-table freshness declared by the tool. `batch_control` carries the full SQL + columns in
+  // the YAML (keyed by batch id); the older begin/end-only form has the SQL entered per monitor.
+  freshness?: {
+    source?: string | null;
+    sql?: string | null;
+    batch_id_column?: string | null;
+    begin_column?: string | null;
+    end_column?: string | null;
+    status_column?: string | null;
+    success_value?: string | null;
+  } | null;
   system: boolean;
 }
 
@@ -495,6 +506,9 @@ export interface TablePillars {
   queries?: string[];
   watermark_column: string | null;
   suggested_watermark?: { column: string; type: string } | null;
+  // Where freshness is resolved from: explicit | auto_scd2 | warehouse | file_arrival | none.
+  freshness_source_kind?: string;
+  freshness_column?: string | null;
   load_type?: string;
   load_pattern?: string;
   load_pattern_source?: string;
@@ -532,6 +546,9 @@ export interface HistoryPoint {
   anomaly?: boolean;
   direction?: string;
   score?: number;
+  // Freshness "load time-of-day" troubleshooting fields (shown in the tooltip).
+  batchId?: string | number | null;
+  durationSec?: number | null;
 }
 
 export interface ColumnStat {

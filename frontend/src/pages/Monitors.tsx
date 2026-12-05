@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from "../types";
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
@@ -55,6 +55,13 @@ type Filter = "all" | StatusTone;
 
 export default function Monitors() {
   const nav = useNavigate();
+  const location = useLocation();
+  // Monitors whose first scan is still running — seeded by the just-created monitor (Create flow
+  // navigates here with its id), shown as "Processing…" and polled until the scan lands.
+  const [scanning, setScanning] = useState<Set<string>>(() => {
+    const id = (location.state as { scanningMonitorId?: string } | null)?.scanningMonitorId;
+    return new Set(id ? [id] : []);
+  });
   const [summary, setSummary] = useState<MonitorSummary | null>(null);
   const [monitors, setMonitors] = useState<Monitor[] | null>(null);
   const [tablesBy, setTablesBy] = useState<Record<string, TableSummary[]>>({});
@@ -64,8 +71,8 @@ export default function Monitors() {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
 
-  const load = () => {
-    setReady(false);
+  const load = (silent = false) => {
+    if (!silent) setReady(false);
     api.monitorsSummary().then((r) => setSummary(r.data)).catch(() => setSummary(null));
     api.listConnections().then((r) => setConns(Object.fromEntries(r.data.map((c) => [c.id, c])))).catch(() => undefined);
     api.listIncidents(true).then((r) => setIncidents(r.data)).catch(() => setIncidents([]));
@@ -86,6 +93,30 @@ export default function Monitors() {
     }).catch(() => setMonitors([]));
   };
   useEffect(load, []);
+
+  // While a first scan is running, refresh the list so the user sees it flip from "Processing…"
+  // to its real status (safety cap so a failed/slow scan doesn't poll forever).
+  const isScanning = scanning.size > 0;
+  useEffect(() => {
+    if (!isScanning) return;
+    const iv = setInterval(() => load(true), 3000);  // silent refresh — no loading flicker
+    const stop = setTimeout(() => setScanning(new Set()), 90_000);
+    return () => { clearInterval(iv); clearTimeout(stop); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isScanning]);
+  // Clear a monitor's "Processing…" badge once its first scan has landed (a last-run timestamp).
+  useEffect(() => {
+    if (!isScanning || !ready) return;
+    setScanning((prev) => {
+      const next = new Set(prev);
+      for (const id of prev) {
+        const mm = monitors?.find((x) => x.id === id);
+        if (mm && deriveHealth(mm, tablesBy[id] ?? []).lastRun) next.delete(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitors, tablesBy, ready]);
 
   const openByMonitor = useMemo(() => {
     const m: Record<string, number> = {};
@@ -178,7 +209,7 @@ export default function Monitors() {
       </div>
 
       <Tabs
-        tabs={[{ key: "monitors", label: "Monitors" }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
+        tabs={[{ key: "monitors", label: "Monitors", count: kTotal }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
         active="monitors"
         onChange={(k) => k === "incidents" && nav("/incidents")}
       />
@@ -255,7 +286,16 @@ export default function Monitors() {
                     <div className="font-semibold text-navy">{m.name}</div>
                     <div className="text-xs text-slate-400">{d.assets} {d.assets === 1 ? "asset" : "assets"}</div>
                   </td>
-                  <td className="px-4 py-3"><Pill tone={d.tone}>{d.label}</Pill></td>
+                  <td className="px-4 py-3">
+                    {scanning.has(m.id) ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-700 ring-1 ring-teal/20">
+                        <span className="h-3 w-3 animate-spin rounded-full border-2 border-teal-300 border-t-teal-600" />
+                        Processing…
+                      </span>
+                    ) : (
+                      <Pill tone={d.tone}>{d.label}</Pill>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-slate-600">{source}</td>
                   <td className="px-4 py-3 text-slate-600">{schema}</td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600">{d.assets}</td>

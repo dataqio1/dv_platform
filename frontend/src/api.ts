@@ -236,10 +236,17 @@ export const api = {
       "GET",
       "/table-metadata/pattern-specs"
     ),
-  classifyPattern: (columns: { name: string; data_type: string }[], rowCount?: number | null) =>
+  classifyPattern: (
+    columns: { name: string; data_type: string }[],
+    rowCount?: number | null,
+    convention?: Record<string, string> | null,
+  ) =>
     call<Record<string, unknown>>("POST", "/table-metadata/classify", {
       columns,
       row_count: rowCount ?? null,
+      // The selected ETL tool's role→column map, so auto-detect resolves the tool's declared
+      // columns (e.g. batch_id → INGEST_BATCH_ID) convention-first.
+      convention: convention && Object.keys(convention).length ? convention : undefined,
     }),
   ruleSuggestions: (loadPattern: string) =>
     call<RuleSuggestion[]>("GET", `/table-metadata/rule-suggestions?load_pattern=${encodeURIComponent(loadPattern)}`),
@@ -316,6 +323,9 @@ export const api = {
   pillarHistory: (monitorId: string, tableRef: string, pillar: string, sinceDays?: number) =>
     call<{
       points: HistoryPoint[];
+      daily?: HistoryPoint[] | null; // volume only: the companion "daily load" series (rows/day)
+      // freshness: completed-load records (time-of-day chart + troubleshooting tooltip)
+      load_times?: { ts: string; value: number; batch_id?: string | number | null; duration_seconds?: number | null }[] | null;
       metric: string;
       pillar: string;
       load_type?: string;
@@ -378,6 +388,23 @@ export const api = {
     call<MetadataConvention>("PUT", `/metadata-conventions/${seg(id)}`, body),
   deleteMetadataConvention: (id: string) =>
     call<void>("DELETE", `/metadata-conventions/${seg(id)}`),
+  // Create an ETL tool from an uploaded YAML (filled from the shipped template). Raw-text body —
+  // the server validates against the fixed role vocabulary and stores it as this group's own tool.
+  uploadMetadataConventionYaml: async (yamlText: string): Promise<ApiResult<MetadataConvention>> => {
+    const res = await fetch(`${BASE}/metadata-conventions/upload`, {
+      method: "POST",
+      headers: { "content-type": "application/x-yaml" },
+      body: yamlText,
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new ApiError(json.detail || json.title || `HTTP ${res.status}`, res.status);
+    return { data: json.data as MetadataConvention, warnings: (json.warnings as Warning[]) || [] };
+  },
+  // Download links (used in <a href download>): the blank CDC Type-2 template, and an existing tool
+  // exported back to YAML for the edit-and-reupload round-trip.
+  metadataConventionTemplateUrl: () => `${BASE}/metadata-conventions/template`,
+  metadataConventionYamlUrl: (id: string) => `${BASE}/metadata-conventions/${seg(id)}/yaml`,
   // Auto-create a suggested DQ rule pack for selected tables from a SAMPLE of the last batch
   // (no full scan). Rules land as state=suggested, origin=system for accept/remove.
   suggestPack: (monitorId: string, body: { tables?: string[]; sample_size?: number; level?: number; persist?: boolean }) =>

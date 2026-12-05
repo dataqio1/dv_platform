@@ -157,7 +157,22 @@ export function suggestWatermark(columns: ColumnStat[] | null): { column: string
       (dtype.includes("DATE") && !dtype.includes("TIME")) || low.endsWith("date") ? "date" : "timestamp";
     if (!best || rank < best.rank) best = { rank, column: raw, type };
   }
-  return best ? { column: best.column, type: best.type } : null;
+  if (best) return { column: best.column, type: best.type };
+  // Fallback: no standard-named column matched — pick any DATE/TIMESTAMP-typed column, preferring
+  // load/start-like names and avoiding end/expiry columns (covers non-standard names like
+  // SRC_EFF_START_TMSP). SCD2 freshness is auto-wired server-side; this helps everything else.
+  let typed: { score: number; column: string; type: string } | null = null;
+  for (const col of columns) {
+    const dtype = (col.data_type || "").toUpperCase();
+    if (!/DATE|TIME|TIMESTAMP/.test(dtype)) continue;
+    const low = col.column.toLowerCase();
+    const isEnd = /end|_to\b|valid_to|expir/.test(low);
+    const isLoadish = /load|ingest|insert|updat|modif|creat|event|eff_start|effective|start|arriv|_ts$|_tmsp$/.test(low);
+    const score = isEnd ? 3 : isLoadish ? 0 : 1;
+    const type = dtype.includes("DATE") && !dtype.includes("TIME") ? "date" : "timestamp";
+    if (!typed || score < typed.score) typed = { score, column: col.column, type };
+  }
+  return typed ? { column: typed.column, type: typed.type } : null;
 }
 
 export function freshnessGapSentence(

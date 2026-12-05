@@ -501,6 +501,9 @@ class MetadataConvention(Base, TenantMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128))
     roles: Mapped[dict] = mapped_column(JSON, default=dict)  # {role: column}
     scd2: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # optional active-definition knobs
+    # Optional control-table freshness: names the begin/end timestamp columns this tool writes to a
+    # separate load-control table (the SQL to read it is supplied per monitor). {begin_column, end_column}.
+    freshness: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 

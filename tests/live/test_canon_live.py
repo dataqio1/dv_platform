@@ -73,7 +73,7 @@ def live(tmp_path_factory):
     store = LocalFileSecretStore(str(secrets))
     conn = sqlite3.connect(db)
     # One representative live connection per dialect we canonicalize for.
-    wanted = {"snowflake": "snowflake-dwh-test", "oracle": "oracle-dataq"}
+    wanted = {"snowflake": "snowflake-dwh-test", "oracle": "oracle-dvp"}
     connectors: dict[str, object] = {}
     for dialect, name in wanted.items():
         row = conn.execute(
@@ -96,7 +96,7 @@ def live(tmp_path_factory):
         connectors[dialect] = c
     conn.close()
     if not connectors:
-        pytest.skip("no live warehouse reachable (snowflake-dwh-test / oracle-dataq)")
+        pytest.skip("no live warehouse reachable (snowflake-dwh-test / oracle-dvp)")
     return connectors
 
 
@@ -147,6 +147,20 @@ def test_temporal_canonical_runs_live(dialect, live):
     assert dt == "2021-03-04"                    # DATE stays calendar-only
 
 
+def test_oracle_timestamp_canon_runs_on_a_physical_date_value(live):
+    """Regression for ORA-01821 (date format not recognized).
+
+    When a column is DATE on one side and TIMESTAMP on the other, resolve_compare_type picks
+    TIMESTAMP, so BOTH sides render via temporal_text(is_date=False) — i.e. the FF6 mask is applied
+    to a physical Oracle DATE value. FF is invalid for a DATE, so the un-cast form raised ORA-01821
+    in production. The TIMESTAMP rendering must CAST AS TIMESTAMP first; this runs the real SQL on
+    an Oracle DATE literal to prove it no longer errors and yields the zero-fraction form.
+    """
+    ora = live.get("oracle") or pytest.skip("oracle not reachable")
+    got = _canon_of(ora, "oracle", temporal_text("oracle", _DATE_LITERAL["oracle"], is_date=False))
+    assert got == "2021-03-04 00:00:00.000000"
+
+
 @pytest.mark.parametrize("dialect", ["snowflake", "oracle"])
 def test_boolean_canonical_runs_live(dialect, live):
     c = live.get(dialect) or pytest.skip(f"{dialect} not reachable")
@@ -169,7 +183,7 @@ def test_cross_engine_canonical_is_byte_identical(live):
     cross-engine fingerprint prunes/over-drills wrongly. This is the claim CI alone cannot check."""
     sf, ora = live.get("snowflake"), live.get("oracle")
     if not sf or not ora:
-        pytest.skip("need BOTH snowflake-dwh-test and oracle-dataq reachable")
+        pytest.skip("need BOTH snowflake-dwh-test and oracle-dvp reachable")
 
     def both(canon_sf: str, canon_ora: str):
         return (_canon_of(sf, "snowflake", canon_sf), _canon_of(ora, "oracle", canon_ora))

@@ -2,9 +2,9 @@
 
 > **Product:** Value Locator (working name — "DataFind" / "Reverse Lookup" also candidates)
 > **Status:** Draft for review
-> **Author:** Product (dhiraj.peechara@dataq.io)
+> **Author:** Product (dhiraj.peechara@example.com)
 > **Date:** 2026-11-10
-> **Platform:** Vexdata (DataQ) — new product alongside Data Quality & Data Compare
+> **Platform:** DV Platform — new product alongside Data Quality & Data Compare
 
 ---
 
@@ -135,7 +135,7 @@ Standard Bloom can't remove values; deleted source rows leave the filter over-in
 - **Scan engine:** `dms_sample` (Spark 3.5.5) + `dms-executor` orchestration. **Extend `detectcolumnname`** (already does column profiling, type inference, key detection) to also emit the sketch bundle — do not greenfield.
 - **Connections & sample data:** reuse the existing connection manager + sample-data retrieval (the `demo-server` connection layer) for Phase 2. Multi-dialect SQL generation goes through the existing abstraction.
 - **Index metadata:** MariaDB + Flyway (new `vl_*` tables, §9). Sketch blobs live in **S3** referenced by key — not in BLOB columns.
-- **New service:** `dms-value-locator` (Java 21, Spring Boot 3.4.x, package `io.dataq.valuelocator`), JWT-stateless like the rest of the fleet, routed via `dms-gateway`.
+- **New service:** `dms-value-locator` (Java 21, Spring Boot 3.4.x, package `io.dvp.valuelocator`), JWT-stateless like the rest of the fleet, routed via `dms-gateway`.
 - **UI:** new product surface; search bar → ranked result list (connection · schema · table · column matches · est. rows · confidence) → expand for live samples.
 
 ### Scale consideration (spike before committing)

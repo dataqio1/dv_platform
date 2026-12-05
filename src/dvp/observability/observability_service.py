@@ -18,13 +18,25 @@ from sqlalchemy import func, or_, select
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Connection, DQRule, Metric, Monitor, MonitorRun, RuleResult, TableMetadata
+from dvp.db.models import (
+    Connection,
+    DQRule,
+    MetadataConvention,
+    Metric,
+    Monitor,
+    MonitorRun,
+    RuleResult,
+    TableMetadata,
+)
 from dvp.db.session import MetadataStore
+from dvp.core.logging import get_logger
 from dvp.observability import alertpolicy
 from dvp.observability import pillars as P
 from dvp.observability.lineage import LineageService
 from dvp.observability.service import RuleService, _rule_dict
 from dvp.services import audit
+
+_log = get_logger("dvp.observability")
 
 RULE_METRIC_PREFIX = "rule."
 
@@ -176,6 +188,12 @@ class ProfilerService:
                 snap["schema_changes"] = schema_changes
             if observation.get("freshness_gap"):
                 snap["freshness_gap"] = str(observation["freshness_gap"])
+            if observation.get("freshness_source"):
+                snap["freshness_source"] = str(observation["freshness_source"])
+            if observation.get("freshness_cadence_seconds"):
+                snap["freshness_cadence_seconds"] = float(observation["freshness_cadence_seconds"])
+            if observation.get("freshness_loads"):
+                snap["freshness_loads"] = observation["freshness_loads"]
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -221,6 +239,35 @@ class ProfilerService:
                     last_load.timestamp(),
                 )
                 written.append(P.Pillar.FRESHNESS.value)
+                # Batch-control: seed freshness HISTORY from the real completed-load times (each
+                # point = the gap since the prior load → staleness between deliveries), so the chart
+                # spans the window instead of a single point. Deduped by ts → safe to re-run.
+                loads = observation.get("freshness_loads") or []
+                if len(loads) >= 2:
+                    prior = s.execute(
+                        select(Metric.ts, Metric.tags).where(
+                            Metric.group_id == ctx.group_id,
+                            Metric.table_ref == table_ref,
+                            Metric.name == P.M_FRESHNESS_LAG,
+                        )
+                    ).all()
+                    existing = {
+                        t.replace(microsecond=0).isoformat()
+                        for t, tg in prior
+                        if t is not None and (tg or {}).get("monitor_id") == monitor_id
+                    }
+                    prev = _parse_ts(loads[0]["end"])
+                    for rec in loads[1:]:
+                        cur = _parse_ts(rec["end"])
+                        if cur is None or prev is None:
+                            prev = cur
+                            continue
+                        if cur.replace(microsecond=0).isoformat() not in existing:
+                            self._bf_metric(s, ctx, cur, table_ref, monitor_id, P.M_FRESHNESS_LAG,
+                                            max(0.0, (cur - prev).total_seconds()))
+                            self._bf_metric(s, ctx, cur, table_ref, monitor_id,
+                                            P.M_FRESHNESS_LAST_LOAD, cur.timestamp())
+                        prev = cur
 
             # ---- Volume ----
             if observation.get("row_count") is not None:
@@ -515,6 +562,7 @@ class ProfilerService:
             database = monitor.scope.get("database") or coordinates.get("database") or ""
             schema_name = monitor.scope.get("schema") or coordinates.get("schema") or ""
             wm_col, wm_type = monitor.watermark_column, monitor.watermark_type
+            lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = alertpolicy.freshness_source(_effective_policy(s, ctx.group_id, monitor, table_ref))
 
         secret = self.secrets.get(ctx, secret_ref) if (secret_ref and self.secrets) else None
@@ -526,7 +574,321 @@ class ProfilerService:
         observation = observe_table(connector, ref, wm_col, fsource)
         result = self.record_snapshot(ctx, monitor_id, table_ref, observation)
         result["watermark_type"] = wm_type
+        # First-run SCD2 volume backfill: seed ~lookback_days of daily history so the baseline DQ
+        # rules have a baseline immediately (skip the Learning phase). Best-effort — never fail a run.
+        try:
+            self.backfill_scd2_volume(ctx, monitor_id, table_ref, connector, ref,
+                                      lookback_days, connection_id)
+        except Exception:  # noqa: BLE001
+            _log.warning("scd2_volume_backfill_failed", exc_info=True)
+        try:
+            self.backfill_scd2_quality(ctx, monitor_id, table_ref, connector, ref, lookback_days)
+        except Exception:  # noqa: BLE001
+            _log.warning("scd2_quality_backfill_failed", exc_info=True)
         return result
+
+    def backfill_scd2_volume(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
+                             lookback_days, connection_id) -> dict:
+        """Seed ~lookback_days of daily VOLUME history for an SCD2 table so its baseline DQ rules
+        have a baseline immediately (no Learning wait). Writes two dated series as metric
+        observations: `rows/day` (versions that became effective each day) and `active rows` (rows
+        effective as-of each day). The as-of-day count uses active(D)=count(eff_from<=D)-count(
+        eff_to<=D) — exact for end_date mode (the 9999-sentinel design). Best-effort + idempotent:
+        skips if already seeded; a flag-mode table gets only `rows/day` (historical active state
+        can't be reconstructed) and a warning."""
+        from datetime import date as _date
+        from decimal import Decimal
+
+        from dvp.db.models import MetricObservation
+        from dvp.observability.metrics import MetricService
+        from dvp.services.table_metadata import (
+            TableMetadataService, scd2_active_predicate, scd2_date_lit, scd2_day_expr,
+            scd2_today_expr,
+        )
+
+        meta = TableMetadataService(self.store).resolve(ctx, table_ref)
+        if meta.get("load_pattern") != "scd2":
+            return {"backfilled": 0, "reason": "not scd2"}
+        eff_from = meta.get("effective_from_column")
+        if not eff_from:
+            return {"backfilled": 0, "reason": "no effective_from_column"}
+        eff_to = meta.get("effective_to_column")
+        cfg = (meta.get("config") or {}).get("scd2", {}) or {}
+        mode = cfg.get("active_mode") or (
+            "flag" if meta.get("current_flag_column") else ("end_date" if eff_to else None)
+        )
+        end_date_mode = mode == "end_date" and bool(eff_to)
+
+        dialect = getattr(connector, "dialect", "sqlite")
+        table_sql = connector.sql_ref(ref) if hasattr(connector, "sql_ref") else ref.fqn()
+        day_from = scd2_day_expr(dialect, eff_from)
+        lookback = int(lookback_days or 30)
+        today = utcnow().date()
+        window_start = today - timedelta(days=lookback - 1)  # exactly `lookback` days ending today
+        ws = scd2_date_lit(dialect, window_start.isoformat())  # dialect-safe date literal (Oracle!)
+
+        msvc = MetricService(self.store, self.secrets)
+        short = table_ref.split(".")[-1]
+        existing = {md["name"]: md for md in msvc.list(ctx, monitor_id=monitor_id)}
+        dev_cfg = {"aggregate": "avg", "window": {"observations": 30}, "direction": "both",
+                   "tolerance_pct": 25}
+
+        def ensure_metric(name: str, query: str, description: str) -> dict:
+            md = existing.get(name)
+            if md:
+                return md
+            md = msvc.create(ctx, name=name, source_type="sql", connection_id=connection_id,
+                             source_config={"query": query, "value_column": "v"},
+                             monitor_id=monitor_id, description=description)
+            msvc.add_rule(ctx, md["id"], name=f"{name} deviation", type="deviation",
+                          config=dev_cfg, severity="warn", origin="system")
+            return md
+
+        today_sql = scd2_today_expr(dialect)
+        new_metric = ensure_metric(
+            f"{short} rows/day",
+            f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {day_from} = {today_sql}",
+            f"New SCD2 versions that became effective each day for {table_ref}.",
+        )
+        active_metric = None
+        if end_date_mode:
+            pred = scd2_active_predicate(meta)
+            if pred:
+                active_metric = ensure_metric(
+                    f"{short} active rows",
+                    f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {pred}",
+                    f"Rows effective (active) as-of now for {table_ref}.",
+                )
+
+        # Idempotency gate: skip if this metric was already backfilled (don't double-seed; a live
+        # "today" point from the metric engine must NOT block us — hence the backfill-specific run_id).
+        with self.store.session(ctx) as s:
+            seeded = s.scalar(
+                select(func.count(MetricObservation.id)).where(
+                    MetricObservation.metric_def_id == new_metric["id"],
+                    MetricObservation.group_id == ctx.group_id,
+                    MetricObservation.run_id.like("scd2-backfill:%"),
+                )
+            )
+        if seeded:
+            return {"backfilled": 0, "reason": "already seeded"}
+
+        def rows(sql: str):
+            try:
+                return connector.execute(sql).rows
+            except Exception:  # noqa: BLE001 — a query failure skips the series, never the run
+                _log.warning("scd2_backfill_query_failed", exc_info=True)
+                return None
+
+        def to_day(v) -> str | None:  # noqa: ANN001
+            if v is None:
+                return None
+            if isinstance(v, datetime):
+                return v.date().isoformat()
+            if isinstance(v, _date):
+                return v.isoformat()
+            return str(v)[:10]  # e.g. "2026-01-15 00:00:00" -> "2026-01-15"
+
+        starts_rows = rows(f'SELECT {day_from} AS d, COUNT(*) AS v FROM {table_sql} '
+                           f'WHERE "{eff_from}" >= {ws} GROUP BY {day_from}')
+        if starts_rows is None:
+            # The warehouse query failed (already logged). Don't seed all-zeros and mark the backfill
+            # done — bail so the next run retries once the cause (e.g. a dialect quirk) is resolved.
+            return {"backfilled": 0, "reason": "backfill query failed"}
+        starts: dict[str, int] = {}
+        for r in starts_rows:
+            d = to_day(r[0])
+            if d:
+                starts[d] = int(r[1] or 0)
+
+        # Rows that already existed BEFORE the window — the volume pillar's starting total. Always
+        # needed (the volume series is written for every mode), so it's computed outside the
+        # end_date-only active-count reconstruction below.
+        bs = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_from}" < {ws}')
+        baseline_starts = int((bs[0][0] if bs else 0) or 0)
+
+        ends: dict[str, int] = {}
+        baseline_ends = 0
+        if active_metric is not None:
+            day_to = scd2_day_expr(dialect, eff_to)
+            tomorrow = scd2_date_lit(dialect, (today + timedelta(days=1)).isoformat())
+            for r in rows(f'SELECT {day_to} AS d, COUNT(*) AS v FROM {table_sql} '
+                          f'WHERE "{eff_to}" >= {ws} AND "{eff_to}" < {tomorrow} '
+                          f'GROUP BY {day_to}') or []:
+                d = to_day(r[0])
+                if d:
+                    ends[d] = int(r[1] or 0)
+            be = rows(f'SELECT COUNT(*) AS v FROM {table_sql} WHERE "{eff_to}" < {ws}')
+            baseline_ends = int((be[0][0] if be else 0) or 0)
+
+        cum_s, cum_e = baseline_starts, baseline_ends
+        written = 0
+        with self.store.session(ctx) as s:
+            for i in range(lookback):
+                day = window_start + timedelta(days=i)
+                ds = day.isoformat()
+                cum_s += starts.get(ds, 0)
+                captured = datetime(day.year, day.month, day.day, tzinfo=UTC)
+                s.add(MetricObservation(
+                    org_id=ctx.org_id, group_id=ctx.group_id, metric_def_id=new_metric["id"],
+                    value=Decimal(starts.get(ds, 0)), captured_at=captured, business_date=day,
+                    run_id=f"scd2-backfill:{ds}", status="pass",
+                    source_ref={"backfill": True}, detail={},
+                ))
+                written += 1
+                if active_metric is not None:
+                    cum_e += ends.get(ds, 0)
+                    s.add(MetricObservation(
+                        org_id=ctx.org_id, group_id=ctx.group_id, metric_def_id=active_metric["id"],
+                        value=Decimal(max(cum_s - cum_e, 0)), captured_at=captured, business_date=day,
+                        run_id=f"scd2-backfill:{ds}", status="pass",
+                        source_ref={"backfill": True}, detail={},
+                    ))
+                    written += 1
+                # Also seed the VOLUME *pillar* chart (one Metric row/day) so the pillar history shows
+                # ~lookback days, not just today. Volume = total rows as-of the day (cum_s — all
+                # versions, matching the live COUNT(*)). The live run records TODAY's point, so backfill
+                # only the PAST days here to avoid a duplicate. Freshness is deliberately NOT backfilled
+                # — it needs a real load-time/watermark; a reconstructed lag is misleading for SCD2.
+                if day < today:
+                    self._metric(s, ctx, captured, table_ref, monitor_id, P.M_VOLUME_ROWS, float(cum_s))
+                    written += 1
+        return {
+            "backfilled": written, "end_date_mode": end_date_mode,
+            "metrics": [new_metric["name"]] + ([active_metric["name"]] if active_metric else []),
+        }
+
+    def backfill_scd2_quality(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
+                              lookback_days) -> dict:
+        """Seed ~lookback_days of QUALITY (score + per-column null-rate / distinct) and DQ-rule history
+        for an SCD2 table, from each day's daily-load rows (effective_from = that day). Efficient: ONE
+        grouped query for quality across all columns, and ONE grouped query per per-row DQ rule — not a
+        query per day. Best-effort + idempotent (skips once seeded, bails on query failure). Rule types
+        that don't fold into a per-day GROUP BY (unique, scd2_*, custom_sql, freshness) are NOT
+        backfilled — they accrue from daily runs — and are reported in `skipped_rules`."""
+        from datetime import date as _date
+
+        from dvp.observability.evaluator import DAY_GROUPABLE_RULE_TYPES, build_sql
+        from dvp.services.table_metadata import TableMetadataService, scd2_date_lit, scd2_day_expr
+
+        meta = TableMetadataService(self.store).resolve(ctx, table_ref)
+        if meta.get("load_pattern") != "scd2":
+            return {"backfilled": 0, "reason": "not scd2"}
+        eff_from = meta.get("effective_from_column")
+        if not eff_from:
+            return {"backfilled": 0, "reason": "no effective_from_column"}
+
+        dialect = getattr(connector, "dialect", "sqlite")
+        table_sql = connector.sql_ref(ref) if hasattr(connector, "sql_ref") else ref.fqn()
+        day_from = scd2_day_expr(dialect, eff_from)
+        lookback = int(lookback_days or 30)
+        window_start = utcnow().date() - timedelta(days=lookback - 1)
+        ws = scd2_date_lit(dialect, window_start.isoformat())
+
+        # Idempotency gate: a backfilled quality point carries a `backfill` tag (live runs don't).
+        with self.store.session(ctx) as s:
+            seen = s.execute(
+                select(Metric.tags).where(
+                    Metric.group_id == ctx.group_id,
+                    Metric.table_ref == table_ref,
+                    Metric.name == P.M_QUALITY_SCORE,
+                )
+            ).all()
+        if any((t or {}).get("monitor_id") == monitor_id and (t or {}).get("backfill") for (t,) in seen):
+            return {"backfilled": 0, "reason": "already seeded"}
+
+        def q_rows(sql: str):
+            try:
+                return connector.execute(sql).rows
+            except Exception:  # noqa: BLE001 — a failed query skips that part, never the run
+                _log.warning("scd2_quality_backfill_query_failed", exc_info=True)
+                return None
+
+        def to_day(v):  # noqa: ANN001
+            if v is None:
+                return None
+            if isinstance(v, datetime):
+                return v.date()
+            if isinstance(v, _date):
+                return v
+            try:
+                return _date.fromisoformat(str(v)[:10])
+            except ValueError:
+                return None
+
+        def captured(d):  # noqa: ANN001
+            return datetime(d.year, d.month, d.day, tzinfo=UTC)
+
+        cols = [c.name for c in connector.get_schema(ref)]
+        written = 0
+
+        # ---- QUALITY + DISTRIBUTION: ONE grouped query (count + null + distinct per column/day) ----
+        if cols:
+            sel = [f"{day_from} AS d", "COUNT(*) AS n"]
+            for c in cols:
+                sel.append(f'SUM(CASE WHEN "{c}" IS NULL THEN 1 ELSE 0 END)')
+                sel.append(f'COUNT(DISTINCT "{c}")')
+            rows = q_rows(f'SELECT {", ".join(sel)} FROM {table_sql} '
+                          f'WHERE "{eff_from}" >= {ws} GROUP BY {day_from}')
+            if rows is None:
+                return {"backfilled": 0, "reason": "quality query failed"}
+            with self.store.session(ctx) as s:
+                for r in rows:
+                    d = to_day(r[0])
+                    n = int(r[1] or 0)
+                    if d is None or n == 0:
+                        continue
+                    ts = captured(d)
+                    null_rates = []
+                    for i, c in enumerate(cols):
+                        nr = int(r[2 + 2 * i] or 0) / n
+                        null_rates.append(nr)
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=c)
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
+                                        round(int(r[3 + 2 * i] or 0) / n, 6), column=c)
+                        written += 2
+                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_QUALITY_SCORE,
+                                    round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
+                    written += 1
+
+        # ---- DQ RULES: ONE grouped query per per-row rule, over the window's daily-load rows ----
+        rsvc = RuleEvaluationService(self.store)
+        with self.store.session(ctx) as s:
+            rule_dicts = [
+                _rule_dict(r)
+                for r in s.scalars(
+                    select(DQRule).where(
+                        DQRule.monitor_id == monitor_id,
+                        DQRule.group_id == ctx.group_id,
+                        DQRule.is_deleted == False,  # noqa: E712
+                    )
+                ).all()
+            ]
+        win_sql = f'(SELECT * FROM {table_sql} WHERE "{eff_from}" >= {ws}) sub'
+        skipped: list[str] = []
+        for rd in rule_dicts:
+            if rd.get("state") not in ("enabled", "active") or rd.get("table_ref") not in (None, table_ref):
+                continue
+            if rd["type"] not in DAY_GROUPABLE_RULE_TYPES:
+                skipped.append(rd["name"])  # not per-day-groupable — accrues from daily runs
+                continue
+            try:
+                sql = build_sql(rd, win_sql, dialect=dialect, day_expr=day_from)
+            except Exception:  # noqa: BLE001
+                skipped.append(rd["name"])
+                continue
+            for r in q_rows(sql) or []:
+                d = to_day(r[0])
+                if d is None:
+                    continue
+                rsvc.record_result(ctx, monitor_id, rd["id"], {
+                    "ts": captured(d).isoformat(), "table_ref": table_ref,
+                    "metric_value": None if r[1] is None else float(r[1]),
+                })
+                written += 1
+        if skipped:
+            _log.info("scd2_quality_backfill_skipped_rules", rules=skipped)
+        return {"backfilled": written, "skipped_rules": skipped}
 
     # ----- helpers -----
     @staticmethod
@@ -550,6 +912,17 @@ class ProfilerService:
         if run and isinstance(run.ruleset_snapshot, dict):
             return run.ruleset_snapshot.get("columns")
         return None
+
+    @staticmethod
+    def _bf_metric(s, ctx, ts, table_ref, monitor_id, name, value, column=None):  # noqa: ANN001
+        """Write a Metric row tagged `backfill` (so the backfill can gate on it and not double-seed).
+        Otherwise identical to `_metric` — the column-history/pillar reads match on monitor_id/column
+        and ignore the extra tag."""
+        tags = {"monitor_id": monitor_id, "backfill": True}
+        if column is not None:
+            tags["column"] = column
+        s.add(Metric(org_id=ctx.org_id, group_id=ctx.group_id, ts=ts, table_ref=table_ref,
+                     name=name, value=value, tags=tags))
 
     @staticmethod
     def _metric(s, ctx, ts, table_ref, monitor_id, name, value, column=None, approx=False):  # noqa: ANN001
@@ -626,8 +999,47 @@ class TableObservabilityService:
             cards, overall, score, last = self._assemble(s, ctx, monitor_id, table_ref)
             gaps = self._latest_gaps(s, ctx, monitor_id, table_ref)
             meta = self._resolve_pattern(ctx, table_ref, getattr(monitor, "load_type", None))
+            # Resolve where freshness actually comes from (mirrors runner._auto_freshness_column +
+            # the observe fallbacks) so the UI can show "via <column> (auto · SCD2)" and offer a
+            # change. explicit watermark > SCD2 effective_from > warehouse LAST_ALTERED > nothing.
+            scd2_col = meta.get("effective_from_column") or meta.get("changed_at_column")
+            # Same resolution as the runner: the convention's batch_control wins over a monitor-level
+            # sql, and any <batch_ids> sql is batch_control.
+            monitor_fresh = (getattr(monitor, "alert_policy", None) or {}).get("freshness") or {}
+            conv_fresh: dict = {}
+            for cid in (getattr(monitor, "metadata_convention_ids", None) or []):
+                conv = s.get(MetadataConvention, cid)
+                if conv and (conv.freshness or {}).get("sql"):
+                    conv_fresh = conv.freshness
+                    break
+            if conv_fresh.get("source") == "batch_control":
+                fresh_cfg = conv_fresh
+            elif monitor_fresh.get("sql"):
+                fresh_cfg = monitor_fresh
+            else:
+                fresh_cfg = conv_fresh
+            from dvp.observability.freshness_sql import has_batch_token
+
+            fsql = (fresh_cfg.get("sql") or "")
+            if fresh_cfg.get("source") == "batch_control" or has_batch_token(fsql):
+                f_kind = "batch_control"
+                f_col = fresh_cfg.get("end_column")
+            elif fresh_cfg.get("source") == "custom_sql" and fsql.strip():
+                f_kind = "custom_sql"
+                f_col = fresh_cfg.get("end_column") or fresh_cfg.get("begin_column")
+            elif monitor.watermark_column:
+                f_kind, f_col = "explicit", monitor.watermark_column
+            elif meta.get("load_pattern") == "scd2" and scd2_col:
+                f_kind, f_col = "auto_scd2", scd2_col
+            elif gaps.get("freshness_source") == "last_altered":
+                f_kind, f_col = "warehouse", None
+            elif gaps.get("freshness_source") == "file_arrival":
+                f_kind, f_col = "file_arrival", None
+            else:
+                f_kind, f_col = "none", None
+
             suggested = None
-            if not monitor.watermark_column:
+            if f_kind == "none":  # only offer a watermark when nothing drives freshness
                 run = s.scalars(
                     select(MonitorRun)
                     .where(
@@ -652,6 +1064,8 @@ class TableObservabilityService:
                 "last_profiled_at": last,
                 "watermark_column": monitor.watermark_column,
                 "suggested_watermark": suggested,
+                "freshness_source_kind": f_kind,
+                "freshness_column": f_col,
                 "load_type": getattr(monitor, "load_type", "incremental"),
                 "load_pattern": meta["load_pattern"],
                 "load_pattern_source": meta.get("source"),
@@ -736,6 +1150,58 @@ class TableObservabilityService:
                 points = _history_points_with_band(chron, values)
             anomalies = sum(1 for p in points if p.get("anomaly"))
             latest = points[-1] if points else {}
+            # Volume has a companion "daily load" series (the SCD2 rows/day metric) — the chart shows
+            # both total and daily. Looked up server-side so the frontend needn't know the metric name.
+            daily = (
+                self._daily_load_points(s, ctx, monitor_id, table_ref, since_days, limit)
+                if pil == P.Pillar.VOLUME
+                else None
+            )
+            # Freshness: the actual completed-load records → the frontend charts the load TIME-OF-DAY
+            # ("loaded at 05:15"), and the tooltip shows batch id / begin / end / duration so a late
+            # load is diagnosable. Prefer the batch-control records (rich); fall back to the plain
+            # last-load metric for other sources (watermark/scd2 — no per-load detail).
+            load_times = None
+            if pil == P.Pillar.FRESHNESS:
+                # Use the most recent run that actually carries batch-control records — a later
+                # plain check/profile (no freshness_loads) must not drop the rich tooltip data.
+                recent = s.scalars(
+                    select(MonitorRun)
+                    .where(
+                        MonitorRun.monitor_id == monitor_id,
+                        MonitorRun.group_id == ctx.group_id,
+                        MonitorRun.table_ref == table_ref,
+                    )
+                    .order_by(MonitorRun.started_at.desc())
+                    .limit(15)
+                ).all()
+                recs = next(
+                    ((r.ruleset_snapshot or {}).get("freshness_loads") for r in recent
+                     if (r.ruleset_snapshot or {}).get("freshness_loads")),
+                    None,
+                )
+                if recs:
+                    cutoff = utcnow() - timedelta(days=since_days) if since_days else None
+                    load_times = []
+                    for r in recs:
+                        end_dt = _parse_ts(r["end"])
+                        if cutoff is not None and end_dt < cutoff:
+                            continue
+                        load_times.append({
+                            "ts": r["end"], "value": end_dt.timestamp(),
+                            "batch_id": r.get("batch_id"), "begin": r.get("begin"),
+                            "end": r.get("end"), "duration_seconds": r.get("duration_seconds"),
+                        })
+                else:
+                    load_times = [
+                        {"ts": ts.isoformat(), "value": float(v)}
+                        for _id, ts, v, _t in reversed(
+                            self._metric_rows(
+                                s, ctx, monitor_id, table_ref, P.M_FRESHNESS_LAST_LOAD, limit, since_days=since_days
+                            )
+                        )
+                        if v is not None
+                    ]
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,
@@ -743,6 +1209,8 @@ class TableObservabilityService:
                 "metric": metric_name,
                 "load_type": getattr(mon, "load_type", "incremental"),
                 "points": points,
+                "daily": daily,
+                "load_times": load_times,
                 "anomaly_count": anomalies,
                 # the currently-expected band (for the "baseline" overlay + headline)
                 "baseline": {
@@ -751,6 +1219,38 @@ class TableObservabilityService:
                     "hi": latest.get("hi"),
                 },
             }
+
+    def _daily_load_points(self, s, ctx, monitor_id, table_ref, since_days, limit):  # noqa: ANN001
+        """The SCD2 `rows/day` metric observations as chart points — the daily-load companion to the
+        total-volume pillar. The metric is created by the backfill with a known name, so this is a
+        reliable server-side lookup (not a fragile client guess). Returns None when it doesn't exist."""
+        from dvp.db.models import MetricDefinition, MetricObservation
+
+        name = f"{table_ref.split('.')[-1]} rows/day"
+        md = s.scalar(
+            select(MetricDefinition).where(
+                MetricDefinition.group_id == ctx.group_id,
+                MetricDefinition.monitor_id == monitor_id,
+                MetricDefinition.name == name,
+            )
+        )
+        if md is None:
+            return None
+        q = select(MetricObservation).where(
+            MetricObservation.metric_def_id == md.id,
+            MetricObservation.group_id == ctx.group_id,
+            MetricObservation.excluded == False,  # noqa: E712
+        )
+        if since_days:
+            q = q.where(MetricObservation.captured_at >= utcnow() - timedelta(days=int(since_days)))
+        obs = s.scalars(q.order_by(MetricObservation.captured_at.asc()).limit(limit)).all()
+        return [
+            {"id": o.id,
+             "ts": (o.captured_at or o.business_date).isoformat(),
+             "value": float(o.value)}
+            for o in obs
+            if o.value is not None and (o.captured_at or o.business_date)
+        ]
 
     def get_table_columns(self, ctx: TenantContext, monitor_id: str, table_ref: str) -> list[dict]:
         ctx.require(Permission.READ)
@@ -920,7 +1420,22 @@ class TableObservabilityService:
                 schema_card["detail"] = "schema changes ignored by policy"
             else:
                 schema_card["status"] = P.Health.CRITICAL.value if sev == "critical" else P.Health.WARNING.value
-        freshness_card = P.freshness_card(lag, last_load, {}, reason=fresh_reason)
+        # Cadence-driven thresholds: when the load frequency was detected from history (e.g. every
+        # ~6h), scale warn/critical to it so a 6-hourly table isn't flagged stale at 24h and a daily
+        # one isn't missed. Generic heuristic (1.5× warn / 3× crit), not tool-specific.
+        cadence_s = gaps.get("freshness_cadence_seconds")
+        fresh_config: dict = {}
+        if cadence_s and lag is not None:
+            cad_h = cadence_s / 3600
+            fresh_config = {"warn_hours": max(1.0, cad_h * 1.5), "crit_hours": max(2.0, cad_h * 3)}
+        freshness_card = P.freshness_card(lag, last_load, fresh_config, reason=fresh_reason)
+        if cadence_s and freshness_card.get("configured"):
+            from dvp.observability.freshness_sql import cadence_label
+
+            lbl = cadence_label(cadence_s)
+            if lbl:
+                detail = freshness_card.get("detail")
+                freshness_card["detail"] = f"{detail} · loads {lbl}" if detail else f"loads {lbl}"
         # Deadline-mode freshness: judge against the wall-clock deadline, not raw staleness.
         if last_load is not None:
             from dvp.observability import alertpolicy
@@ -962,6 +1477,8 @@ class TableObservabilityService:
             "query_shape": snap.get("query_shape"),
             "queries": snap.get("queries") or [],
             "columns": snap.get("columns"),
+            "freshness_source": snap.get("freshness_source"),
+            "freshness_cadence_seconds": snap.get("freshness_cadence_seconds"),
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001

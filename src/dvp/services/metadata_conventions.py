@@ -83,7 +83,10 @@ class MetadataConventionService:
                 out.append(c)
         return out
 
-    def create(self, ctx: TenantContext, *, name: str, roles: dict, scd2: dict | None = None) -> dict:
+    def create(
+        self, ctx: TenantContext, *, name: str, roles: dict, scd2: dict | None = None,
+        freshness: dict | None = None,
+    ) -> dict:
         ctx.require(Permission.WRITE)
         if not (name or "").strip():
             raise ValidationError("a convention needs a name")
@@ -92,7 +95,8 @@ class MetadataConventionService:
         with self.store.session(ctx) as s:
             row = MetadataConvention(
                 org_id=ctx.org_id, group_id=ctx.group_id, name=name.strip(),
-                roles=dict(roles), scd2=scd2 or None, created_by=ctx.user_id,
+                roles=dict(roles), scd2=scd2 or None, freshness=freshness or None,
+                created_by=ctx.user_id,
             )
             s.add(row)
             s.flush()
@@ -106,7 +110,7 @@ class MetadataConventionService:
             raise ValidationError("shipped conventions are read-only; save a copy instead")
         with self.store.session(ctx) as s:
             row = self._load(s, ctx, conv_id)
-            for f in ("name", "roles", "scd2"):
+            for f in ("name", "roles", "scd2", "freshness"):
                 if f in patch and patch[f] is not None:
                     setattr(row, f, patch[f])
             audit.record(s, ctx, "metadata_convention.update",
@@ -135,4 +139,4 @@ class MetadataConventionService:
 
 def _dict(r: MetadataConvention) -> dict:
     return {"id": r.id, "name": r.name, "roles": r.roles or {}, "scd2": r.scd2 or None,
-            "system": False}
+            "freshness": getattr(r, "freshness", None) or None, "system": False}
