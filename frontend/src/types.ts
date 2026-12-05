@@ -776,6 +776,7 @@ export interface Incident {
   resolved_at: string | null;
   resolution?: string | null;
   resolved_by?: string | null;
+  resolved_by_name?: string | null;
   silenced?: boolean;
   silenced_until?: string | null;
   silenced_by?: string | null;
