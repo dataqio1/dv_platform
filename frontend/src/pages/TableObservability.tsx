@@ -459,6 +459,9 @@ export default function TableObservability() {
   const [freshLoads, setFreshLoads] = useState<HistoryPoint[] | null>(null);
   // Activity timeline is collapsed by default (it's supplementary context, not the headline).
   const [timelineOpen, setTimelineOpen] = useState(false);
+  // Suggested run schedule derived from the historical load times (poll after the data lands).
+  const [schedSug, setSchedSug] = useState<{ cron: string; freshness: Record<string, unknown>; description: string } | null>(null);
+  const [applyingSched, setApplyingSched] = useState(false);
   // A chart the user clicked to view enlarged (title + series).
   const [enlarged, setEnlarged] = useState<{ title: string; points: HistoryPoint[]; color: string; band?: boolean; format?: "number" | "duration" | "clock" } | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
@@ -542,6 +545,29 @@ export default function TableObservability() {
     loadIncidents();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [monitorId, tableRef, effectiveDays]);
+
+  useEffect(() => {
+    api.suggestFreshness(monitorId, tableRef).then((r) => setSchedSug(r.data.schedule)).catch(() => setSchedSug(null));
+  }, [monitorId, tableRef, refreshKey]);
+
+  // Apply the suggested schedule: set the polling cron + the deadline freshness policy (merged into
+  // the monitor's existing alert policy so other pillars' settings are preserved).
+  const applySchedule = async () => {
+    if (!schedSug) return;
+    setApplyingSched(true);
+    try {
+      const mon = (await api.getMonitor(monitorId)).data as { alert_policy?: Record<string, unknown> };
+      const ap = mon.alert_policy ?? {};
+      const keep = ["mode", "deadline_time", "grace_minutes", "cadence_hours", "warn_after_hours", "severe_after_hours"];
+      const frUpdate = Object.fromEntries(Object.entries(schedSug.freshness).filter(([k]) => keep.includes(k)));
+      const freshness = { ...((ap.freshness as Record<string, unknown>) ?? {}), ...frUpdate };
+      await api.updateMonitor(monitorId, { schedule_cron: schedSug.cron, alert_policy: { ...ap, freshness } as never });
+      setSchedSug(null);
+      load();
+    } finally {
+      setApplyingSched(false);
+    }
+  };
 
   const ackIncident = (id: string) => api.ackIncident(id).then(loadIncidents);
   const resolveIncident = (id: string) => api.resolveIncident(id).then(loadIncidents);
@@ -868,6 +894,22 @@ export default function TableObservability() {
           </Button>
           <span className="text-sm text-slate-500">The next check reads that column.</span>
         </div>
+      )}
+
+      {/* Schedule from load history — poll right after the data lands, keep polling until it does. */}
+      {schedSug && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border border-cyan-100 bg-cyan-50/40 p-4">
+          <div className="min-w-0 text-sm">
+            <span className="font-medium text-navy">Schedule from load history</span>
+            <span className="text-slate-600"> — {schedSug.description}</span>
+            <div className="mt-0.5 text-[11px] text-slate-400">
+              If the load is late, the check keeps polling and the table is marked overdue only past the deadline + grace.
+            </div>
+          </div>
+          <Button onClick={applySchedule} disabled={applyingSched}>
+            {applyingSched ? "Applying…" : "Use this schedule"}
+          </Button>
+        </Card>
       )}
 
       {/* Active incidents for this table (deduped, evidence-backed) */}
