@@ -4,6 +4,7 @@ import type { Connection, MetadataConvention } from "../types";
 import { Button, Card, EmptyState, Field, HealthBadge, Spinner, TextInput } from "../components/ui";
 import { Combobox } from "../components/Combobox";
 import { SortTh, useSort } from "../components/sortable";
+import { SourceIcon, sourceLabel } from "../components/SourceIcon";
 
 const SAMPLE_COORDS = {
   database: "RAW_SALES",
@@ -432,8 +433,18 @@ export default function Connections() {
             <tbody>
               {sortedRows.map((c) => (
                 <tr key={c.id} className="border-b border-slate-100 last:border-0">
-                  <td className="px-5 py-3 font-medium text-navy">{c.name}</td>
-                  <td className="px-5 py-3">{c.source_type}</td>
+                  <td className="px-5 py-3 font-medium text-navy">
+                    <span className="inline-flex items-center gap-2">
+                      <SourceIcon type={c.source_type} className="h-[18px] w-[18px] shrink-0" />
+                      {c.name}
+                    </span>
+                  </td>
+                  <td className="px-5 py-3">
+                    <span className="inline-flex items-center gap-1.5 text-slate-600">
+                      <SourceIcon type={c.source_type} className="h-4 w-4 shrink-0" />
+                      {sourceLabel(c.source_type)}
+                    </span>
+                  </td>
                   <td className="px-5 py-3 text-xs text-slate-400">{c.has_secret ? "yes" : "—"}</td>
                   <td className="px-5 py-3">
                     <div className="flex items-center gap-2">
