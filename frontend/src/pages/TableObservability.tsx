@@ -236,15 +236,28 @@ function windowDelta(series: HistoryPoint[]): number | null {
   return series[series.length - 1].value - series[0].value;
 }
 
-// Each completed load → a point at its clock time-of-day (05:15 → 5.25), read from the timestamp's
-// time portion so it shows the load time exactly as recorded (no Date/timezone surprises).
-function loadTimeOfDayPoints(loads?: { ts: string; value: number }[] | null): HistoryPoint[] {
+function median(nums: number[]): number | null {
+  if (!nums.length) return null;
+  const s = [...nums].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+// Each completed load → a point at its clock time-of-day (05:15 → 5.25). The time comes from the
+// load VALUE (the load's epoch, UTC), not the metric's recorded ts — so the live point (recorded
+// "now") still shows the actual load time. Carries batch id + duration for the tooltip, and flags a
+// load as late (anomaly) when it finishes > ~1h after the typical time.
+function loadTimeOfDayPoints(
+  loads?: { ts: string; value: number; batch_id?: string | number | null; duration_seconds?: number | null }[] | null,
+): HistoryPoint[] {
   if (!loads) return [];
-  return loads.map((l) => {
-    const m = l.ts.match(/T(\d{2}):(\d{2})/);
-    const hod = m ? Number(m[1]) + Number(m[2]) / 60 : 0;
-    return { ts: l.ts, value: Math.round(hod * 100) / 100 };
+  const pts = loads.map((l) => {
+    const d = new Date(l.value * 1000);
+    const hod = d.getUTCHours() + d.getUTCMinutes() / 60;
+    return { ts: l.ts, value: Math.round(hod * 100) / 100, batchId: l.batch_id ?? null, durationSec: l.duration_seconds ?? null } as HistoryPoint;
   });
+  const typical = median(pts.map((p) => p.value));
+  if (typical != null) for (const p of pts) p.anomaly = p.value > typical + 1; // >1h later than usual
+  return pts;
 }
 // A small ↑/↓ delta. higherIsBad flips the color (null rate up = bad; distinct up = neutral).
 // Seconds → "6h" / "2d" for a duration delta (freshness lag), so it isn't shown as raw seconds.
@@ -584,6 +597,8 @@ export default function TableObservability() {
   const focusIsFresh = !!focusCard && focusCard.pillar === "freshness";
   const focusSeries = focusIsFresh ? (freshLoads ?? []) : (focusCard ? histories[focusCard.pillar] ?? [] : []);
   const focusFormat: "number" | "duration" | "clock" = focusIsFresh ? "clock" : "number";
+  // Freshness: a dashed "typical" line at the median load time, so late loads read above it.
+  const freshTypical = focusIsFresh ? median(focusSeries.map((p) => p.value)) : null;
   const verdict = problems.some((p) => p.status === "critical")
     ? { tone: "critical" as const, icon: "🔴", text: `Action needed — ${problems.length} issue${problems.length > 1 ? "s" : ""}` }
     : problems.length
@@ -967,7 +982,13 @@ export default function TableObservability() {
               color={PILLAR_COLOR[focusCard.pillar]}
               height={220}
               band={!focusIsFresh && (focusCard.pillar === "volume" || (histories[focusCard.pillar] ?? []).some((p) => p.lo != null && p.hi != null))}
-              thresholds={focusCard.pillar === "quality" ? QUALITY_THRESHOLDS : []}
+              thresholds={
+                focusIsFresh && freshTypical != null
+                  ? [{ value: freshTypical, label: "typical", color: "#94a3b8" }]
+                  : focusCard.pillar === "quality"
+                    ? QUALITY_THRESHOLDS
+                    : []
+              }
               format={focusFormat}
             />
           </div>

@@ -192,6 +192,8 @@ class ProfilerService:
                 snap["freshness_source"] = str(observation["freshness_source"])
             if observation.get("freshness_cadence_seconds"):
                 snap["freshness_cadence_seconds"] = float(observation["freshness_cadence_seconds"])
+            if observation.get("freshness_loads"):
+                snap["freshness_loads"] = observation["freshness_loads"]
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -254,9 +256,9 @@ class ProfilerService:
                         for t, tg in prior
                         if t is not None and (tg or {}).get("monitor_id") == monitor_id
                     }
-                    prev = _parse_ts(loads[0])
-                    for iso in loads[1:]:
-                        cur = _parse_ts(iso)
+                    prev = _parse_ts(loads[0]["end"])
+                    for rec in loads[1:]:
+                        cur = _parse_ts(rec["end"])
                         if cur is None or prev is None:
                             prev = cur
                             continue
@@ -1155,21 +1157,44 @@ class TableObservabilityService:
                 if pil == P.Pillar.VOLUME
                 else None
             )
-            # Freshness: the actual completed-load timestamps (epoch seconds) → the frontend charts
-            # the load TIME-OF-DAY ("loaded at 05:15"), the natural view for a scheduled batch.
-            load_times = (
-                [
-                    {"ts": ts.isoformat(), "value": float(v)}
-                    for _id, ts, v, _t in reversed(
-                        self._metric_rows(
-                            s, ctx, monitor_id, table_ref, P.M_FRESHNESS_LAST_LOAD, limit, since_days=since_days
-                        )
+            # Freshness: the actual completed-load records → the frontend charts the load TIME-OF-DAY
+            # ("loaded at 05:15"), and the tooltip shows batch id / begin / end / duration so a late
+            # load is diagnosable. Prefer the batch-control records (rich); fall back to the plain
+            # last-load metric for other sources (watermark/scd2 — no per-load detail).
+            load_times = None
+            if pil == P.Pillar.FRESHNESS:
+                run = s.scalars(
+                    select(MonitorRun)
+                    .where(
+                        MonitorRun.monitor_id == monitor_id,
+                        MonitorRun.group_id == ctx.group_id,
+                        MonitorRun.table_ref == table_ref,
                     )
-                    if v is not None
-                ]
-                if pil == P.Pillar.FRESHNESS
-                else None
-            )
+                    .order_by(MonitorRun.started_at.desc())
+                ).first()
+                recs = (run.ruleset_snapshot or {}).get("freshness_loads") if run else None
+                if recs:
+                    cutoff = utcnow() - timedelta(days=since_days) if since_days else None
+                    load_times = []
+                    for r in recs:
+                        end_dt = _parse_ts(r["end"])
+                        if cutoff is not None and end_dt < cutoff:
+                            continue
+                        load_times.append({
+                            "ts": r["end"], "value": end_dt.timestamp(),
+                            "batch_id": r.get("batch_id"), "begin": r.get("begin"),
+                            "end": r.get("end"), "duration_seconds": r.get("duration_seconds"),
+                        })
+                else:
+                    load_times = [
+                        {"ts": ts.isoformat(), "value": float(v)}
+                        for _id, ts, v, _t in reversed(
+                            self._metric_rows(
+                                s, ctx, monitor_id, table_ref, P.M_FRESHNESS_LAST_LOAD, limit, since_days=since_days
+                            )
+                        )
+                        if v is not None
+                    ]
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,

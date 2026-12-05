@@ -423,8 +423,18 @@ class MonitorRunner:
         cadence = fs.infer_cadence_seconds([d["end_ts"] for d in loads])
         if cadence:
             observation["freshness_cadence_seconds"] = cadence
-        # The real completed-load times → freshness history (so the chart isn't a single point).
-        observation["freshness_loads"] = [d["end_ts"].isoformat() for d in loads]
+        # The real completed-load records → freshness history + troubleshooting tooltip (batch id,
+        # begin/end, duration), so the chart isn't a single point and a late load is diagnosable.
+        recs = []
+        for d in loads:
+            begin_ts = fs.parse_dt(d.get("begin"))
+            recs.append({
+                "batch_id": d.get("batch_id"),
+                "begin": begin_ts.isoformat() if begin_ts else (str(d["begin"]) if d.get("begin") is not None else None),
+                "end": d["end_ts"].isoformat(),
+                "duration_seconds": (d["end_ts"] - begin_ts).total_seconds() if begin_ts else None,
+            })
+        observation["freshness_loads"] = recs
         observation["queries"] = list(observation.get("queries") or []) + ["batch_freshness"]
 
     def _apply_custom_freshness(
