@@ -11,7 +11,7 @@ in-memory `local` SQLite connector in dev/tests (no mocks).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select
 
@@ -163,9 +163,10 @@ class MonitorRunner:
             # Any SQL with a <batch_ids> token IS a batch-control query (it needs the table's batch
             # ids injected), regardless of the `source` label or where the sql was authored — so it
             # never reaches the warehouse unsubstituted.
+            batch_col = None
             if src == "batch_control" or has_batch_token(fsql):
-                bcol = freshness_cfg.get("batch_id_column") or self._table_batch_id_column(ctx, fqn)
-                self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, bcol)
+                batch_col = freshness_cfg.get("batch_id_column") or self._table_batch_id_column(ctx, fqn)
+                self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, batch_col)
             elif src == "custom_sql":
                 self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
@@ -182,6 +183,19 @@ class MonitorRunner:
                 prof.backfill_scd2_quality(ctx, monitor_id, fqn, backfill_conn, bref, lookback_days)
             except Exception:  # noqa: BLE001
                 _log.warning("scd2_quality_backfill_failed", exc_info=True)
+            # Batch-control tables: seed per-load-day quality from each day's loaded rows (keyed by
+            # batch id) so Quality/Distribution has history like volume/freshness — not one point.
+            if batch_col and observation.get("freshness_loads"):
+                try:
+                    batch_days = {
+                        rec["batch_id"]: date.fromisoformat(str(rec["end"])[:10])
+                        for rec in observation["freshness_loads"]
+                        if rec.get("batch_id") is not None and rec.get("end")
+                    }
+                    if batch_days:
+                        prof.backfill_batch_quality(ctx, monitor_id, fqn, backfill_conn, bref, batch_col, batch_days)
+                except Exception:  # noqa: BLE001
+                    _log.warning("batch_quality_backfill_failed", exc_info=True)
             rcount = 0
             for rd in rule_dicts:
                 if rd["state"] not in _ACTIVE_STATES:

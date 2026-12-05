@@ -890,6 +890,86 @@ class ProfilerService:
             _log.info("scd2_quality_backfill_skipped_rules", rules=skipped)
         return {"backfilled": written, "skipped_rules": skipped}
 
+    def backfill_batch_quality(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
+                               batch_id_column, batch_days) -> dict:
+        """Seed per-load-day QUALITY (score + per-column null-rate / distinct) for a batch-control
+        table, by scoring each day's loaded rows — grouped by the batch's load day (from
+        `batch_days`: {batch_id: date}). ONE grouped query, idempotent, best-effort. Parallels
+        backfill_scd2_quality but keyed by batch id instead of effective_from."""
+        from datetime import date as _date
+
+        from dvp.observability.freshness_sql import _sql_literal
+        from dvp.services.table_metadata import scd2_date_lit
+
+        if not batch_id_column or not batch_days:
+            return {"backfilled": 0, "reason": "no batch-day map"}
+
+        # Idempotency gate (same as SCD2 quality): a backfilled quality point carries a `backfill` tag.
+        with self.store.session(ctx) as s:
+            seen = s.execute(
+                select(Metric.tags).where(
+                    Metric.group_id == ctx.group_id,
+                    Metric.table_ref == table_ref,
+                    Metric.name == P.M_QUALITY_SCORE,
+                )
+            ).all()
+        if any((t or {}).get("monitor_id") == monitor_id and (t or {}).get("backfill") for (t,) in seen):
+            return {"backfilled": 0, "reason": "already seeded"}
+
+        cols = [c.name for c in connector.get_schema(ref)]
+        if not cols:
+            return {"backfilled": 0, "reason": "no columns"}
+        dialect = getattr(connector, "dialect", "sqlite")
+        table_sql = connector.sql_ref(ref) if hasattr(connector, "sql_ref") else ref.fqn()
+        col = batch_id_column.replace('"', '""')
+        ids = ", ".join(_sql_literal(b) for b in batch_days)
+        # map each batch id → its load day, so the per-day GROUP BY is exact (distinct too).
+        whens = " ".join(f"WHEN {_sql_literal(b)} THEN {scd2_date_lit(dialect, d.isoformat())}"
+                         for b, d in batch_days.items())
+        day_expr = f'CASE "{col}" {whens} END'
+        sel = [f"{day_expr} AS d", "COUNT(*) AS n"]
+        for c in cols:
+            sel.append(f'SUM(CASE WHEN "{c}" IS NULL THEN 1 ELSE 0 END)')
+            sel.append(f'COUNT(DISTINCT "{c}")')
+        try:
+            rows = connector.execute(
+                f'SELECT {", ".join(sel)} FROM {table_sql} WHERE "{col}" IN ({ids}) GROUP BY {day_expr}'
+            ).rows
+        except Exception:  # noqa: BLE001 — a failed query skips the backfill, never the run
+            _log.warning("batch_quality_backfill_query_failed", exc_info=True)
+            return {"backfilled": 0, "reason": "query failed"}
+
+        def to_day(v):  # noqa: ANN001
+            if isinstance(v, datetime):
+                return v.date()
+            if isinstance(v, _date):
+                return v
+            try:
+                return _date.fromisoformat(str(v)[:10])
+            except (ValueError, TypeError):
+                return None
+
+        written = 0
+        with self.store.session(ctx) as s:
+            for r in rows or []:
+                d = to_day(r[0])
+                n = int(r[1] or 0)
+                if d is None or n == 0:
+                    continue
+                ts = datetime(d.year, d.month, d.day, tzinfo=UTC)
+                null_rates = []
+                for i, c in enumerate(cols):
+                    nr = int(r[2 + 2 * i] or 0) / n
+                    null_rates.append(nr)
+                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=c)
+                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
+                                    round(min(1.0, int(r[3 + 2 * i] or 0) / n), 6), column=c)
+                    written += 2
+                self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_QUALITY_SCORE,
+                                round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
+                written += 1
+        return {"backfilled": written}
+
     # ----- helpers -----
     @staticmethod
     def _load_monitor(s, ctx, monitor_id):  # noqa: ANN001
