@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { ColumnStat, HistoryPoint, Incident, PillarCard, TablePillars } from "../types";
 import { Button, Card, HealthBadge, honestyBadge, Modal, Spinner } from "../components/ui";
 import { TrendChart } from "../components/TrendChart";
+import { fmtDate, fmtDateTime, hourOfDayInTz, tzLabel, utcHhmmToTz } from "../tz";
 import { RulesPanel } from "../components/RulesPanel";
 import { IncidentList } from "../components/IncidentList";
 import { TYPE_GAP, qualityGapSentence, suggestWatermark, volumeGapSentence } from "./MonitorDetail";
@@ -251,8 +252,7 @@ function loadTimeOfDayPoints(
 ): HistoryPoint[] {
   if (!loads) return [];
   const pts = loads.map((l) => {
-    const d = new Date(l.value * 1000);
-    const hod = d.getUTCHours() + d.getUTCMinutes() / 60;
+    const hod = hourOfDayInTz(new Date(l.value * 1000)); // clock time in the user's timezone
     return { ts: l.ts, value: Math.round(hod * 100) / 100, batchId: l.batch_id ?? null, durationSec: l.duration_seconds ?? null } as HistoryPoint;
   });
   const typical = median(pts.map((p) => p.value));
@@ -336,6 +336,13 @@ function relTime(iso?: string | null): string {
   return `${Math.round(h / 24)}d ago`;
 }
 
+// The freshness headline is built server-side with a "… UTC" suffix; when we have the raw load
+// timestamp, re-render it in the user's timezone instead.
+function displayHeadline(card: PillarCard): string {
+  if (card.pillar === "freshness" && card.last_load_at) return `Last load ${fmtDateTime(card.last_load_at)}`;
+  return card.headline;
+}
+
 function PillarCardView({
   card,
   active,
@@ -361,7 +368,7 @@ function PillarCardView({
         </span>
         <HealthBadge status={card.status} />
       </div>
-      <div className="mt-3 text-lg font-bold text-navy">{card.headline}</div>
+      <div className="mt-3 text-lg font-bold text-navy">{displayHeadline(card)}</div>
       {card.detail && <div className="mt-0.5 text-xs text-slate-400">{card.detail}</div>}
       {card.configured && (points?.length ?? 0) > 1 && (
         <div className="mt-2 -mb-1">
@@ -665,7 +672,7 @@ export default function TableObservability() {
           <div className="mt-1 flex items-center gap-2 text-xs text-slate-400">
             <span>
               {data.last_profiled_at
-                ? `Last profiled ${new Date(data.last_profiled_at).toLocaleString()}`
+                ? `Last profiled ${fmtDateTime(data.last_profiled_at)}`
                 : "Not profiled yet"}
               {data.query_shape === "check"
                 ? " · last check read the watermark and a row count"
@@ -747,7 +754,7 @@ export default function TableObservability() {
               >
                 <div className="min-w-0 text-sm">
                   <span className="font-medium text-navy">{PILLAR_LABEL[p.pillar]}</span>
-                  <span className="text-slate-600"> — {p.headline}</span>
+                  <span className="text-slate-600"> — {displayHeadline(p)}</span>
                   {p.detail && <span className="text-slate-400"> ({p.detail})</span>}
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-1.5">
@@ -897,11 +904,18 @@ export default function TableObservability() {
       )}
 
       {/* Schedule from load history — poll right after the data lands, keep polling until it does. */}
-      {schedSug && (
+      {schedSug && (() => {
+        // Re-render the schedule blurb in the user's timezone (the backend builds it in UTC).
+        const fp = schedSug.freshness as { typical_time?: string; deadline_time?: string; grace_minutes?: number };
+        const pollM = schedSug.cron.match(/^\*\/(\d+)/)?.[1];
+        const desc = fp.deadline_time
+          ? `Loads ~${utcHhmmToTz(fp.typical_time ?? fp.deadline_time)} ${tzLabel()} daily${pollM ? ` — poll every ${pollM}m` : ""}, due by ${utcHhmmToTz(fp.deadline_time)} (+${fp.grace_minutes ?? 20}m grace)`
+          : schedSug.description;
+        return (
         <Card className="flex flex-wrap items-center justify-between gap-3 border border-cyan-100 bg-cyan-50/40 p-4">
           <div className="min-w-0 text-sm">
             <span className="font-medium text-navy">Schedule from load history</span>
-            <span className="text-slate-600"> — {schedSug.description}</span>
+            <span className="text-slate-600"> — {desc}</span>
             <div className="mt-0.5 text-[11px] text-slate-400">
               If the load is late, the check keeps polling and the table is marked overdue only past the deadline + grace.
             </div>
@@ -910,7 +924,8 @@ export default function TableObservability() {
             {applyingSched ? "Applying…" : "Use this schedule"}
           </Button>
         </Card>
-      )}
+        );
+      })()}
 
       {/* Active incidents for this table (deduped, evidence-backed) */}
       {incidents.filter((i) => i.status !== "resolved").length > 0 && (
@@ -948,13 +963,13 @@ export default function TableObservability() {
               )}
               {focusIsFresh && (
                 <span className="ml-2 text-xs font-normal text-slate-400">
-                  each point = when that load finished (clock time) · a late load rises
+                  each point = when that load finished ({tzLabel()}) · a late load rises
                 </span>
               )}
             </h3>
             <div className="flex items-center gap-3">
               <span className="flex items-center text-xs text-slate-400">
-                {focusCard.headline}
+                {displayHeadline(focusCard)}
                 {!focusIsFresh && (
                   <DeltaArrow delta={windowDelta(histories[focusCard.pillar] ?? [])} higherIsBad={HIGHER_IS_BAD[focusCard.pillar]} />
                 )}
@@ -1078,7 +1093,7 @@ export default function TableObservability() {
                 <div className="flex flex-wrap gap-1.5">
                   {flagged.slice(-12).map((p) => (
                     <span key={p.id} className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-800">
-                      {new Date(p.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })}:
+                      {fmtDate(p.ts)}:
                       {" "}{p.value.toLocaleString()}
                       <button
                         onClick={() => remove(p.id!)}
@@ -1134,7 +1149,7 @@ export default function TableObservability() {
                       <div className="flex items-baseline justify-between gap-3">
                         <span className="text-sm font-medium text-navy">{e.title}</span>
                         <span className="shrink-0 text-[11px] text-slate-400">
-                          {new Date(e.ts).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · {relTime(e.ts)}
+                          {fmtDate(e.ts)} · {relTime(e.ts)}
                         </span>
                       </div>
                       {e.detail && <div className="text-xs text-slate-500">{e.detail}</div>}
