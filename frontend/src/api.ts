@@ -52,6 +52,7 @@ import type {
   WatermarkDetect,
   WatermarkValidation,
   Warning,
+  TeamInfo,
 } from "./types";
 
 const BASE = "/api/v1";
@@ -69,10 +70,26 @@ export class ApiError extends Error {
   }
 }
 
+// ---- active tenant (team) ----
+// Every request carries the chosen team as X-Group-Id so the server scopes it to that tenant.
+// A user who belongs to one team never needs this (the server defaults); multi-team users pick.
+const GROUP_KEY = "dvp.active_group";
+
+export function getActiveGroupId(): string | null {
+  try { return localStorage.getItem(GROUP_KEY); } catch { return null; }
+}
+export function setActiveGroupId(id: string | null): void {
+  try { id ? localStorage.setItem(GROUP_KEY, id) : localStorage.removeItem(GROUP_KEY); } catch { /* ignore */ }
+}
+export function tenantHeaders(): Record<string, string> {
+  const g = getActiveGroupId();
+  return g ? { "X-Group-Id": g } : {};
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
   const res = await fetch(BASE + path, {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: { ...tenantHeaders(), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -400,7 +417,7 @@ export const api = {
   uploadMetadataConventionYaml: async (yamlText: string): Promise<ApiResult<MetadataConvention>> => {
     const res = await fetch(`${BASE}/metadata-conventions/upload`, {
       method: "POST",
-      headers: { "content-type": "application/x-yaml" },
+      headers: { ...tenantHeaders(), "content-type": "application/x-yaml" },
       body: yamlText,
     });
     const text = await res.text();
@@ -595,6 +612,8 @@ export const api = {
 
   // identity
   me: () => call<{ user_id: string; org_id: string; group_id: string; role: string; permissions: string[] }>("GET", "/me"),
+  // Teams (tenants) the signed-in user may act within — feeds the workspace switcher.
+  myGroups: () => call<TeamInfo[]>("GET", "/me/groups"),
 
   // admin — members, system, audit
   systemInfo: () => call<SystemInfo>("GET", "/system/info"),
