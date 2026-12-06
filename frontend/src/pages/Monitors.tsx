@@ -5,6 +5,7 @@ import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
 import { SourceIcon } from "../components/SourceIcon";
 import { PILLARS, annotateTables, fmtWhen, tableStanding } from "./MonitorDetail";
+import { fmtDateTime } from "../tz";
 
 const SOURCE_LABEL: Record<string, string> = {
   snowflake: "Snowflake",
@@ -321,7 +322,14 @@ export default function Monitors() {
                     )}
                   </td>
                   <td className="px-4 py-3 text-slate-500">{fmtWhen(d.lastRun)}</td>
-                  <td className="px-4 py-3 text-slate-500">{fmtWhen(m.created_at ?? null)}</td>
+                  <td className="px-4 py-3 text-slate-500">
+                    <span title={m.created_at ? fmtDateTime(m.created_at) : undefined}>
+                      {fmtWhen(m.created_at ?? null)}
+                    </span>
+                    {m.created_by_name && (
+                      <div className="text-xs text-slate-400">by {m.created_by_name}</div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-slate-500">{owner}</td>
                 </tr>
               ))

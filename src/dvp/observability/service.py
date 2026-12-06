@@ -13,7 +13,7 @@ from dvp.core.cron import next_due
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Connection, DQRule, Incident, Monitor, MonitorRun
+from dvp.db.models import Connection, DQRule, Incident, Monitor, MonitorRun, User
 from dvp.db.session import MetadataStore
 from dvp.services import audit
 
@@ -271,13 +271,21 @@ class MonitorService:
                 )
             ).all()
             lasts = _last_runs(s, ctx.group_id, [m.id for m in rows])
-            return [_monitor_dict(m, last_run=lasts.get(m.id)) for m in rows]
+            names = _creator_names(s, [m.created_by for m in rows])
+            return [
+                _monitor_dict(m, last_run=lasts.get(m.id), creator_name=names.get(m.created_by))
+                for m in rows
+            ]
 
     def get(self, ctx: TenantContext, monitor_id: str) -> dict:
         ctx.require(Permission.READ)
         with self.store.session(ctx) as s:
             m = self._load(s, ctx, monitor_id)
-            return _monitor_dict(m, last_run=_last_runs(s, ctx.group_id, [m.id]).get(m.id))
+            return _monitor_dict(
+                m,
+                last_run=_last_runs(s, ctx.group_id, [m.id]).get(m.id),
+                creator_name=_creator_names(s, [m.created_by]).get(m.created_by),
+            )
 
     def summary(self, ctx: TenantContext) -> dict:
         """Dashboard aggregate for the monitors list screen: per-monitor health derived from
@@ -572,12 +580,24 @@ def _resolved_alert_policy(stored: dict | None) -> dict:
     return alertpolicy.resolve(stored)
 
 
-def _monitor_dict(m: Monitor, last_run=None) -> dict:  # noqa: ANN001
+def _creator_names(s, user_ids) -> dict:  # noqa: ANN001
+    """Map user_id → display name (falls back to email, then the id) for the creators shown in the
+    UI. One batched query for the whole list."""
+    ids = {u for u in user_ids if u}
+    if not ids:
+        return {}
+    rows = s.execute(select(User.id, User.display_name, User.email).where(User.id.in_(ids))).all()
+    return {uid: (dn or em or uid) for uid, dn, em in rows}
+
+
+def _monitor_dict(m: Monitor, last_run=None, creator_name=None) -> dict:  # noqa: ANN001
     nxt = next_due(m.schedule_cron, utcnow()) if m.schedule_cron else None
     return {
         "id": m.id,
         "connection_id": m.connection_id,
         "name": m.name,
+        "created_by": m.created_by,
+        "created_by_name": creator_name,
         "description": m.description,
         "tags": m.tags,
         "scope": m.scope,

@@ -391,6 +391,8 @@ export interface Monitor {
   next_run?: string | null;
   last_run_at?: string | null;
   created_at?: string | null;
+  created_by?: string | null;
+  created_by_name?: string | null;
   status: string;
   watermark_column: string | null;
   watermark_type: string | null;
