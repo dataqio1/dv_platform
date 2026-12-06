@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { api } from "./api";
+import { api, getActiveGroupId, setActiveGroupId } from "./api";
+import type { TeamInfo } from "./types";
 import { browserTz, setAppTz } from "./tz";
 
 /**
@@ -24,10 +25,14 @@ const PrefsContext = createContext<{
   timezone: string;
   recents: RecentItem[];
   recordRecent: (item: RecentItem) => void;
+  teams: TeamInfo[];
+  activeGroupId: string;
+  switchTeam: (groupId: string) => void;
 }>({
   prefs: {}, loaded: false, setPref: () => {}, permissions: [], can: () => false,
   role: "", groupId: "", meLoaded: false, timezone: "UTC",
   recents: [], recordRecent: () => {},
+  teams: [], activeGroupId: "", switchTeam: () => {},
 });
 
 export function PrefsProvider({ children }: { children: ReactNode }) {
@@ -37,22 +42,50 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
   const [role, setRole] = useState("");
   const [groupId, setGroupId] = useState("");
   const [meLoaded, setMeLoaded] = useState(false);
+  const [teams, setTeams] = useState<TeamInfo[]>([]);
+  const [activeGroupId, setActiveGroup] = useState("");
 
   useEffect(() => {
-    api.getPreferences()
-      .then((r) => setPrefs(r.data || {}))
-      .catch(() => undefined)
-      .finally(() => setLoaded(true));
-    // Capabilities + active tenant for the signed-in user — gates admin-only UI.
-    api.me()
-      .then((r) => {
-        setPermissions(r.data.permissions || []);
-        setRole(r.data.role || "");
-        setGroupId(r.data.group_id || "");
-      })
-      .catch(() => setPermissions([]))
-      .finally(() => setMeLoaded(true));
+    let cancelled = false;
+    (async () => {
+      // 1) Resolve the teams (tenants) the user may act within. This call needs no X-Group-Id,
+      //    so it works even for a multi-team user who hasn't chosen one yet. Pick the stored team
+      //    if still valid, else the first — and persist it BEFORE any tenant-scoped call, so /me
+      //    and preferences resolve inside the right tenant (no "multiple tenants" 401).
+      let ts: TeamInfo[] = [];
+      try { ts = (await api.myGroups()).data || []; } catch { ts = []; }
+      if (cancelled) return;
+      const stored = getActiveGroupId();
+      const active = ts.find((t) => t.group_id === stored)?.group_id || ts[0]?.group_id || "";
+      if (active) setActiveGroupId(active);
+      setTeams(ts);
+      setActiveGroup(active);
+
+      // 2) Now load preferences + capabilities within the active tenant.
+      api.getPreferences()
+        .then((r) => { if (!cancelled) setPrefs(r.data || {}); })
+        .catch(() => undefined)
+        .finally(() => { if (!cancelled) setLoaded(true); });
+      api.me()
+        .then((r) => {
+          if (cancelled) return;
+          setPermissions(r.data.permissions || []);
+          setRole(r.data.role || "");
+          setGroupId(r.data.group_id || "");
+        })
+        .catch(() => { if (!cancelled) setPermissions([]); })
+        .finally(() => { if (!cancelled) setMeLoaded(true); });
+    })();
+    return () => { cancelled = true; };
   }, []);
+
+  // Switching tenants reloads the app: every page holds its own per-tenant data, so a clean
+  // reload is the simplest way to guarantee nothing from the previous team lingers.
+  const switchTeam = (gid: string) => {
+    if (gid === activeGroupId) return;
+    setActiveGroupId(gid);
+    window.location.reload();
+  };
 
   // Optimistic local update + fire-and-forget persistence (never block the UI on it).
   const setPref = (key: string, value: unknown) => {
@@ -89,7 +122,7 @@ export function PrefsProvider({ children }: { children: ReactNode }) {
 
   return (
     <PrefsContext.Provider
-      value={{ prefs, loaded, setPref, permissions, can, role, groupId, meLoaded, timezone, recents, recordRecent }}
+      value={{ prefs, loaded, setPref, permissions, can, role, groupId, meLoaded, timezone, recents, recordRecent, teams, activeGroupId, switchTeam }}
     >
       {children}
     </PrefsContext.Provider>

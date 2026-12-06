@@ -11,18 +11,22 @@ in-memory `local` SQLite connector in dev/tests (no mocks).
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
+from dvp.core.logging import get_logger
 from dvp.core.tenancy import Permission, TenantContext
-from dvp.db.models import Connection, DQRule, Monitor
+from dvp.db.models import Connection, DQRule, Integration, MetadataConvention, Monitor, MonitorRun
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
+from dvp.observability.freshness_sql import has_batch_token
 from dvp.observability.observability_service import ProfilerService, RuleEvaluationService
 from dvp.observability.service import RuleService, _rule_dict
+
+_log = get_logger("dvp.observability.runner")
 
 _ACTIVE_STATES = {"enabled", "active"}
 
@@ -85,6 +89,21 @@ class MonitorRunner:
             monitor = s.get(Monitor, monitor_id)
             if monitor is None or monitor.group_id != ctx.group_id:
                 raise NotFoundError("monitor not found", details={"id": monitor_id})
+            # Full column profile (scores Quality) on the first run and at most once a day thereafter;
+            # otherwise a cheap check. So a new monitor shows real health immediately (no "Learning")
+            # and Quality keeps refreshing daily, without extra config.
+            if mode != "full":
+                last_full = s.scalar(
+                    select(func.max(MonitorRun.started_at)).where(
+                        MonitorRun.monitor_id == monitor_id,
+                        MonitorRun.group_id == ctx.group_id,
+                        MonitorRun.query_shape == "full_profile",
+                    )
+                )
+                if last_full is not None and last_full.tzinfo is None:
+                    last_full = last_full.replace(tzinfo=UTC)
+                if last_full is None or (now - last_full) >= timedelta(hours=20):
+                    mode = "full"
             conn_info = self._conn_info(s, monitor)
             conn_info["secret"] = self._secret(ctx, conn_info)
             tables = monitor.scope.get("tables") or self._list_tables(conn_info)
@@ -101,7 +120,55 @@ class MonitorRunner:
             )
             schema = monitor.scope.get("schema") or conn_info["coordinates"].get("schema") or ""
             wm = monitor.watermark_column
+            lookback_days, connection_id = monitor.lookback_days, monitor.connection_id
             fsource = _freshness_source(monitor)
+            # Freshness config: the ETL-tool (convention) YAML is the source of truth for
+            # batch_control (full columns + sql); a monitor-level sql is the older per-monitor
+            # custom_sql override. The convention's batch_control wins so a stray monitor-level
+            # sql can't shadow it (and send an unsubstituted <batch_ids> to the warehouse).
+            monitor_fresh = (monitor.alert_policy or {}).get("freshness") or {}
+            conv_fresh: dict = {}
+            for cid in (monitor.metadata_convention_ids or []):
+                conv = s.get(MetadataConvention, cid)
+                if conv and (conv.freshness or {}).get("sql"):
+                    conv_fresh = conv.freshness
+                    break
+            if conv_fresh.get("source") in ("batch_control", "autosys"):
+                freshness_cfg = conv_fresh
+            elif monitor_fresh.get("source") == "autosys" or monitor_fresh.get("sql"):
+                freshness_cfg = monitor_fresh
+            else:
+                freshness_cfg = conv_fresh
+            # Autosys freshness can reference a per-team job source (configured once in Integrations):
+            # pull its base_url/boxes/runs + decrypted token so monitors don't repeat URL/token.
+            if freshness_cfg.get("source") == "autosys" and freshness_cfg.get("job_source_id"):
+                integ = s.get(Integration, freshness_cfg["job_source_id"])
+                if integ is not None and integ.group_id == ctx.group_id:
+                    sec = (
+                        self.secrets.get(ctx, integ.secret_ref)
+                        if (integ.secret_ref and self.secrets)
+                        else None
+                    )
+                    # Keep only the monitor's non-null keys so its default None base_url/runs don't
+                    # clobber the job source's config.
+                    mon_keys = {k: v for k, v in freshness_cfg.items() if v is not None}
+                    freshness_cfg = {**(integ.config or {}), **mon_keys}
+                    token = (sec or {}).get("api_token") or (sec or {}).get("token")
+                    if token:
+                        freshness_cfg["token"] = token
+
+        # In-flight marker so the top-bar bell can show observability runs (not just compares).
+        # A short-lived row (table_ref=None, status="running") — created now, removed when done.
+        marker_id = None
+        try:
+            marker = MonitorRun(org_id=ctx.org_id, group_id=ctx.group_id, monitor_id=monitor_id,
+                                table_ref=None, status="running", started_at=now)
+            with self.store.session(ctx) as s:
+                s.add(marker)
+                s.flush()
+                marker_id = marker.id
+        except Exception:  # noqa: BLE001
+            marker_id = None
 
         summary = {
             "monitor_id": monitor_id,
@@ -110,10 +177,57 @@ class MonitorRunner:
             "query_shape": "full_profile" if mode == "full" else "check",
         }
         prof = ProfilerService(self.store, self.secrets)
+        backfill_conn = self._connector(conn_info)  # reused for the SCD2 volume history backfill
         for name in tables:
             fqn = ".".join([p for p in (database, schema, name) if p])
-            observation = self._profile(conn_info, database, schema, name, wm, mode, fsource)
+            # No explicit watermark? For an SCD2 table the effective_from column IS the load
+            # timestamp, so use it automatically → freshness works with zero setup instead of
+            # sitting at "Not configured yet".
+            wm_table = wm or self._auto_freshness_column(ctx, fqn)
+            observation = self._profile(conn_info, database, schema, name, wm_table, mode, fsource)
+            # Control-table freshness (the load time lives in a separate table, not this one).
+            # Fully YAML-driven: batch_control keys the lookup by batch id and derives last-load +
+            # cadence; custom_sql keys by table name. Overrides the on-table watermark/auto result.
+            src = (freshness_cfg or {}).get("source")
+            fsql = (freshness_cfg or {}).get("sql") or ""
+            # Any SQL with a <batch_ids> token IS a batch-control query (it needs the table's batch
+            # ids injected), regardless of the `source` label or where the sql was authored — so it
+            # never reaches the warehouse unsubstituted.
+            batch_col = None
+            if src == "batch_control" or has_batch_token(fsql):
+                batch_col = freshness_cfg.get("batch_id_column") or self._table_batch_id_column(ctx, fqn)
+                self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, batch_col)
+            elif src == "custom_sql":
+                self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
+            elif src == "autosys":
+                self._apply_autosys_freshness(freshness_cfg, name, observation)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
+            # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
+            # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
+            bref = TableRef(database=database, schema=schema, table=name)
+            try:
+                prof.backfill_scd2_volume(
+                    ctx, monitor_id, fqn, backfill_conn, bref, lookback_days, connection_id,
+                )
+            except Exception:  # noqa: BLE001
+                _log.warning("scd2_volume_backfill_failed", exc_info=True)
+            try:
+                prof.backfill_scd2_quality(ctx, monitor_id, fqn, backfill_conn, bref, lookback_days)
+            except Exception:  # noqa: BLE001
+                _log.warning("scd2_quality_backfill_failed", exc_info=True)
+            # Batch-control tables: seed per-load-day quality from each day's loaded rows (keyed by
+            # batch id) so Quality/Distribution has history like volume/freshness — not one point.
+            if batch_col and observation.get("freshness_loads"):
+                try:
+                    batch_days = {
+                        rec["batch_id"]: date.fromisoformat(str(rec["end"])[:10])
+                        for rec in observation["freshness_loads"]
+                        if rec.get("batch_id") is not None and rec.get("end")
+                    }
+                    if batch_days:
+                        prof.backfill_batch_quality(ctx, monitor_id, fqn, backfill_conn, bref, batch_col, batch_days)
+                except Exception:  # noqa: BLE001
+                    _log.warning("batch_quality_backfill_failed", exc_info=True)
             rcount = 0
             for rd in rule_dicts:
                 if rd["state"] not in _ACTIVE_STATES:
@@ -143,7 +257,39 @@ class MonitorRunner:
                 }
             )
             summary["rules_evaluated"] += rcount
+        # Done → clear the in-flight marker (a crash leaves it, but the bell filters stale markers).
+        if marker_id:
+            try:
+                with self.store.session(ctx) as s:
+                    m = s.get(MonitorRun, marker_id)
+                    if m is not None:
+                        s.delete(m)
+            except Exception:  # noqa: BLE001
+                _log.warning("monitor_run_marker_cleanup_failed", exc_info=True)
         return summary
+
+    def active_runs(self, ctx: TenantContext) -> list[dict]:
+        """Observability monitor runs in flight (for the top-bar bell) — the short-lived markers
+        written by run_monitor. Stale markers (a crashed/killed run) are filtered out by age."""
+        ctx.require(Permission.READ)
+        cutoff = datetime.now(UTC) - timedelta(minutes=30)
+        with self.store.session(ctx) as s:
+            rows = s.execute(
+                select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.started_at, Monitor.name)
+                .join(Monitor, Monitor.id == MonitorRun.monitor_id)
+                .where(
+                    MonitorRun.group_id == ctx.group_id,
+                    MonitorRun.status == "running",
+                    MonitorRun.table_ref.is_(None),
+                    MonitorRun.started_at >= cutoff,
+                )
+                .order_by(MonitorRun.started_at.asc())
+            ).all()
+        return [
+            {"id": r.id, "monitor_id": r.monitor_id, "name": r.name or "monitor",
+             "started_at": r.started_at.isoformat() if r.started_at else None}
+            for r in rows
+        ]
 
     # ----- internals -----
     # ----- sample-based rule generation + dry-run (no persistence) -----
@@ -289,6 +435,224 @@ class MonitorRunner:
         tref = TableRef(database=database, schema=schema, table=name)
         # dialect is resolved from the connector itself — no source_type branching here.
         return evaluate(connector, tref, rule, now=now)
+
+    def _auto_freshness_column(self, ctx: TenantContext, table_ref: str) -> str | None:
+        """When no watermark is configured, derive one from the table's load pattern: an SCD2
+        table's effective_from (or changed_at) column is its load timestamp, so MAX(it) is the
+        freshness signal. Best-effort — None on any lookup failure (freshness just stays blank)."""
+        try:
+            from dvp.services.table_metadata import TableMetadataService
+
+            meta = TableMetadataService(self.store).resolve(ctx, table_ref, None)
+        except Exception:  # noqa: BLE001
+            return None
+        if meta.get("load_pattern") == "scd2":
+            return meta.get("effective_from_column") or meta.get("changed_at_column")
+        return None
+
+    def _table_batch_id_column(self, ctx: TenantContext, table_ref: str) -> str | None:
+        """The table's batch-id column (role `batch_id`, e.g. INGEST_BATCH_ID), from its metadata."""
+        try:
+            from dvp.services.table_metadata import TableMetadataService
+
+            meta = TableMetadataService(self.store).resolve(ctx, table_ref, None)
+        except Exception:  # noqa: BLE001
+            return None
+        return meta.get("batch_id_column")
+
+    def _apply_batch_freshness(
+        self, connector, cfg: dict, database: str, schema: str, name: str, observation: dict,
+        batch_id_col: str | None,
+    ) -> None:  # noqa: ANN001
+        """Batch-control freshness: read the table's batch ids, look their load times up in the
+        control table via the YAML SQL, and set last-load + cadence from the completed batches. All
+        tool specifics (SQL, columns, success value, sentinels) come from `cfg` (the YAML)."""
+        from dvp.observability import freshness_sql as fs
+
+        sql = (cfg.get("sql") or "").strip()
+        if not sql or not batch_id_col:
+            if not batch_id_col:
+                observation["freshness_gap"] = f"{name} has no batch-id column for batch-control freshness"
+            return
+        tref = TableRef(database=database, schema=schema, table=name)
+        table_sql = connector.sql_ref(tref) if hasattr(connector, "sql_ref") else tref.fqn()
+        col = batch_id_col.replace('"', '""')
+        conds: list[str] = []
+        if cfg.get("min_batch_id") is not None:  # drop sentinels below the floor (e.g. -2, -1, 0)
+            conds.append(f'"{col}" >= {int(cfg["min_batch_id"])}')
+        if cfg.get("ignore_batch_ids"):
+            conds.append(f'"{col}" NOT IN ({", ".join(fs._sql_literal(x) for x in cfg["ignore_batch_ids"])})')
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        try:
+            res = connector.execute(f'SELECT DISTINCT "{col}" FROM {table_sql}{where}')
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Could not read batch ids from {name}: {exc}"
+            return
+        batch_ids = [r[0] for r in (getattr(res, "rows", None) or []) if r and r[0] is not None]
+        if not batch_ids:
+            observation["freshness_gap"] = f"No batch ids in {name}"
+            return
+        batch_ids = sorted(batch_ids)[-2000:]  # cap the IN(…) list; newest ids win
+        try:
+            ctl = connector.execute(fs.render_batch_ids(sql, batch_ids))
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Freshness query failed: {exc}"
+            return
+        loads = fs.completed_loads(
+            getattr(ctl, "rows", None) or [], getattr(ctl, "columns", None) or [],
+            batch_column=cfg.get("batch_id_column") or batch_id_col,
+            begin_column=cfg.get("begin_column"), end_column=cfg.get("end_column"),
+            status_column=cfg.get("status_column"), success_value=cfg.get("success_value"),
+        )
+        if not loads:
+            observation["freshness_gap"] = f"No completed batch found for {name}"
+            return
+        last = loads[-1]["end"]
+        observation["freshness_source"] = "batch_control"
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = last if isinstance(last, str) else (
+            last.isoformat() if hasattr(last, "isoformat") else str(last)
+        )
+        cadence = fs.infer_cadence_seconds([d["end_ts"] for d in loads])
+        if cadence:
+            observation["freshness_cadence_seconds"] = cadence
+        # The real completed-load records → freshness history + troubleshooting tooltip (batch id,
+        # begin/end, duration), so the chart isn't a single point and a late load is diagnosable.
+        recs = []
+        for d in loads:
+            begin_ts = fs.parse_dt(d.get("begin"))
+            recs.append({
+                "batch_id": d.get("batch_id"),
+                "begin": begin_ts.isoformat() if begin_ts else (str(d["begin"]) if d.get("begin") is not None else None),
+                "end": d["end_ts"].isoformat(),
+                "duration_seconds": (d["end_ts"] - begin_ts).total_seconds() if begin_ts else None,
+            })
+        observation["freshness_loads"] = recs
+        observation["queries"] = list(observation.get("queries") or []) + ["batch_freshness"]
+
+    def _apply_custom_freshness(
+        self, connector, cfg: dict, database: str, schema: str, name: str, observation: dict
+    ) -> None:  # noqa: ANN001
+        """Run the monitor's freshness SQL against a control table and set the observation's last
+        load time from the returned end column. Best-effort — a query/parse failure records a
+        freshness_gap (surfaced to the user) rather than failing the whole run (golden rule #3)."""
+        from dvp.observability.freshness_sql import pick_freshness_value, render_freshness_sql
+
+        if (cfg or {}).get("source") != "custom_sql":
+            return
+        sql = (cfg.get("sql") or "").strip()
+        if not sql:
+            return
+        rendered = render_freshness_sql(sql, object_name=name, schema=schema, database=database)
+        if has_batch_token(rendered):
+            # A batch-id query in the wrong slot — don't send an unsubstituted token to the warehouse.
+            observation["freshness_gap"] = (
+                "Freshness SQL uses a <batch_ids> token — set the ETL tool's freshness source to "
+                "batch_control (it keys the lookup by batch id), not a table-name query."
+            )
+            return
+        try:
+            res = connector.execute(rendered)
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Freshness query failed: {exc}"
+            return
+        rows = getattr(res, "rows", None) or []
+        if not rows:
+            observation["freshness_gap"] = f"Freshness query returned no row for {name}"
+            return
+        last, begin = pick_freshness_value(
+            getattr(res, "columns", None) or [], rows[0],
+            begin_column=cfg.get("begin_column"), end_column=cfg.get("end_column"),
+        )
+        if last is None:
+            observation["freshness_gap"] = f"Freshness query returned no timestamp for {name}"
+            return
+        observation["freshness_source"] = "custom_sql"
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = last if isinstance(last, str) else (
+            last.isoformat() if hasattr(last, "isoformat") else str(last)
+        )
+        if begin is not None:
+            observation["freshness_begin_ts"] = (
+                begin if isinstance(begin, str) else begin.isoformat() if hasattr(begin, "isoformat") else str(begin)
+            )
+        observation["queries"] = list(observation.get("queries") or []) + ["custom_freshness"]
+
+    def _apply_autosys_freshness(self, cfg: dict, name: str, observation: dict) -> None:
+        """Freshness from the Autosys job that loads this table: last load = the job's most recent
+        *successful* run. A failed latest run leaves last-load at the prior success (so staleness
+        detection fires naturally) and attaches upstream-job evidence so the incident explains
+        itself ("upstream job LOAD_X FAILED"). Best-effort — a fetch error records a freshness_gap
+        rather than failing the run (golden rule #3)."""
+        from dvp.observability import freshness_sql as fs
+        from dvp.jobs import autosys
+
+        if (cfg or {}).get("source") != "autosys":
+            return
+        # Watch the box and/or its named tasks (child jobs); fall back to a single job / the table.
+        patterns = []
+        if cfg.get("box"):
+            patterns.append(str(cfg["box"]))
+        patterns += [str(t) for t in (cfg.get("tasks") or []) if str(t).strip()]
+        if not patterns:
+            patterns = [str(cfg.get("job") or cfg.get("job_pattern") or name)]
+        label = ", ".join(patterns)
+        try:
+            runs = autosys.match_any(autosys.job_runs(cfg), patterns)
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Autosys status unavailable: {exc}"
+            return
+        if not runs:
+            observation["freshness_gap"] = f"No Autosys runs for {label}"
+            return
+        observation["freshness_source"] = "autosys"
+        latest = autosys.latest_run(runs)
+        succ = autosys.latest_success(runs)
+        # Surface a FAILED watched job even if another watched job succeeded more recently: the
+        # most-recent run of any single box/task that failed is the thing to show.
+        focus = latest
+        for p in patterns:
+            lr = autosys.latest_run(autosys.match_job(runs, p))
+            if lr is not None and lr.status == autosys.FAILURE:
+                focus = lr
+                break
+        if focus is not None:
+            observation["upstream_job"] = {
+                "job": focus.job_name, "status": focus.status,
+                "raw_status": focus.raw_status, "end": focus.end,
+            }
+        # History for the chart/tooltip: every completed run (job, status, begin/end, duration).
+        recs = []
+        success_ends = []
+        for r in runs:
+            end_dt = fs.parse_dt(r.end)
+            begin_dt = fs.parse_dt(r.start)
+            if end_dt is None:
+                continue
+            recs.append({
+                "job": r.job_name, "status": r.status,
+                "begin": begin_dt.isoformat() if begin_dt else None,
+                "end": end_dt.isoformat(),
+                "duration_seconds": (end_dt - begin_dt).total_seconds() if begin_dt else None,
+            })
+            if r.status == autosys.SUCCESS:
+                success_ends.append(end_dt)
+        if recs:
+            observation["freshness_loads"] = recs
+        if succ is None:
+            observation["freshness_gap"] = (
+                f"Upstream job {label} has no successful run"
+                + (f" (latest: {latest.status})" if latest else "")
+            )
+            return
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = succ.end
+        if succ.start:
+            observation["freshness_begin_ts"] = succ.start
+        cadence = fs.infer_cadence_seconds(success_ends)
+        if cadence:
+            observation["freshness_cadence_seconds"] = cadence
+        observation["queries"] = list(observation.get("queries") or []) + ["autosys_freshness"]
 
     def _profile(
         self,

@@ -1,5 +1,7 @@
-import type { AlertPolicy, FreshnessSource } from "../types";
+import { useEffect, useState } from "react";
+import type { AlertPolicy, FreshnessSource, Integration } from "../types";
 import { DEFAULT_ALERT_POLICY } from "../types";
+import { api } from "../api";
 import { Field } from "./ui";
 
 /** Per-monitor alert policy editor — freshness arrival window + per-pillar severity thresholds.
@@ -28,6 +30,13 @@ export function AlertPolicyFields({
   const num = (v: string): number => Math.max(0, Number(v) || 0);
   const numOrNull = (v: string): number | null => (v.trim() === "" ? null : Math.max(0, Number(v) || 0));
 
+  // Autosys job sources the team configured once in Integrations — loaded lazily for the picker.
+  const [jobSources, setJobSources] = useState<Integration[]>([]);
+  useEffect(() => {
+    if (f.source !== "autosys") return;
+    api.listIntegrations("job_source").then((r) => setJobSources(r.data)).catch(() => undefined);
+  }, [f.source]);
+
   return (
     <div className="space-y-5">
       {/* ---- Freshness: when data should arrive ---- */}
@@ -52,8 +61,59 @@ export function AlertPolicyFields({
               <option value="auto">Automatic</option>
               <option value="watermark">Watermark column</option>
               <option value="file_arrival">File arrival time</option>
+              <option value="autosys">Autosys load job</option>
             </select>
           </Field>
+          {f.source === "autosys" && (
+            <>
+              <Field
+                label="Autosys source"
+                hint={
+                  jobSources.length === 0
+                    ? "No Autosys source yet — add one in Administration → Integrations → Job sources."
+                    : "The team's Autosys connection (set up once in Integrations)."
+                }
+              >
+                <select
+                  value={f.job_source_id ?? ""}
+                  onChange={(e) => setFresh({ job_source_id: e.target.value || undefined })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+                >
+                  <option value="">Select a source…</option>
+                  {jobSources.map((j) => (
+                    <option key={j.id} value={j.id}>{j.name}</option>
+                  ))}
+                </select>
+              </Field>
+              <Field
+                label="Box"
+                hint="The Autosys box (ETL pipeline) that loads this table. Blank = match each table to the box of the same name."
+              >
+                <input
+                  type="text"
+                  value={f.box ?? ""}
+                  placeholder="LOAD_ORDERS_BOX (blank = table name)"
+                  onChange={(e) => setFresh({ box: e.target.value || undefined })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+                />
+              </Field>
+              <Field
+                label="Tasks (optional)"
+                hint="Specific task (child job) names within the box to watch, comma-separated. Fresh as of the latest success among the box + these tasks; a failed one is surfaced."
+              >
+                <input
+                  type="text"
+                  value={(f.tasks ?? []).join(", ")}
+                  placeholder="EXTRACT_ORDERS, MERGE_ORDERS"
+                  onChange={(e) => {
+                    const tasks = e.target.value.split(",").map((t) => t.trim()).filter(Boolean);
+                    setFresh({ tasks: tasks.length ? tasks : undefined });
+                  }}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+                />
+              </Field>
+            </>
+          )}
           <Field label="Expect new data every (hours)" hint="How often fresh data is expected.">
             <input
               type="number"

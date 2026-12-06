@@ -33,9 +33,15 @@ _DEFAULT_HIGH_DATE = "9999-12-31"
 
 # ETL metadata-column roles, tool-agnostic. Every pipeline stamps some subset into every table;
 # names differ, roles don't. Declared once per connection/monitor and projected onto each table.
+# `surrogate_key`, `version` and `business_key` complete the CDC Type-2 (SCD2) set stamped by custom
+# ETL tools. They're advisory convention metadata (carried in the convention's roles map) and are not
+# projected onto a TableMetadata column (absent from _ROLE_TO_FIELD), so no schema change is needed.
+# (The authoritative, possibly-composite business key still lives in TableMetadata.business_key; the
+# role just lets a tool declare its single business-key column in the convention.)
 METADATA_ROLES = (
     "loaded_at", "updated_at", "created_at", "batch_id", "source_system", "job_run_id",
     "soft_delete_flag", "record_hash", "effective_from", "effective_to", "current_flag",
+    "surrogate_key", "version", "business_key",
 )
 
 # Shipped presets: tool → role→column map (+ optional scd2 config). `custom`/`auto` are handled in
@@ -89,6 +95,39 @@ _ROLE_TO_FIELD: dict[str, str] = {
 def metadata_presets() -> dict:
     """The ETL metadata-column preset library + the role catalog, for the first-step picker."""
     return {"roles": list(METADATA_ROLES), "presets": METADATA_PRESETS}
+
+
+def scd2_day_expr(dialect: str, col: str) -> str:
+    """SQL that truncates a timestamp/date column to a calendar day, per dialect — for grouping an
+    SCD2 effective_from/effective_to into daily buckets when backfilling volume history."""
+    d = (dialect or "").lower()
+    q = f'"{col}"'
+    if d == "oracle":
+        return f"TRUNC({q})"
+    if d == "snowflake":
+        return f"CAST({q} AS DATE)"
+    return f"DATE({q})"  # sqlite / local / default
+
+
+def scd2_today_expr(dialect: str) -> str:
+    """SQL for 'today' (date, no time) per dialect — used by the going-forward 'rows/day' metric."""
+    d = (dialect or "").lower()
+    if d == "oracle":
+        return "TRUNC(SYSDATE)"
+    if d == "snowflake":
+        return "CURRENT_DATE"
+    return "DATE('now')"  # sqlite / local / default
+
+
+def scd2_date_lit(dialect: str, iso: str) -> str:
+    """A date literal that compares safely against a DATE/TIMESTAMP column per dialect. Oracle (and
+    Snowflake) need an ANSI `DATE '…'` literal — a bare 'YYYY-MM-DD' string relies on NLS implicit
+    conversion and can error on Oracle. SQLite has no DATE-literal keyword, so an ISO string is used
+    (it compares correctly lexicographically)."""
+    d = (dialect or "").lower()
+    if d in ("oracle", "snowflake"):
+        return f"DATE '{iso}'"
+    return f"'{iso}'"  # sqlite / local / default
 
 
 def _sql_lit(v: object) -> str:
@@ -637,6 +676,21 @@ class TableMetadataService:
 
 # ----------------------------- auto-classifier (fallback) -----------------------------
 def classify_pattern(
+    columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
+) -> dict:
+    """Propose a load pattern from a column profile (see `_classify_heuristic`), then overlay the
+    convention's declared columns. A convention is an authoritative declaration ("this tool always
+    stamps these columns"), so every role it maps whose column EXISTS in this table is surfaced —
+    regardless of the detected pattern. This fills gaps only (e.g. batch_id on a full_snapshot or
+    reference table), leaving heuristic-resolved fields and their paired types intact."""
+    result = _classify_heuristic(columns, row_count, convention=convention)
+    if convention:
+        for field, col in project_convention(convention, columns)["fields"].items():
+            result.setdefault(field, col)
+    return result
+
+
+def _classify_heuristic(
     columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
 ) -> dict:
     """Heuristically propose a load pattern from a column profile. Name-tolerant (substring/suffix)

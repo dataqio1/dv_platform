@@ -12,13 +12,46 @@ from dvp.abstractions.secret_store import SecretStore, secret_path
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Integration, NotificationDelivery, NotificationRoute
+from dvp.db.models import Integration, Monitor, NotificationDelivery, NotificationRoute
 from dvp.db.session import MetadataStore
 from dvp.integrations import specs
 from dvp.integrations.providers import build_channel_provider
 from dvp.services import audit
 
 _EVENTS = ("incident_opened",)
+_UNSET = object()  # sentinel: distinguish "field omitted from PATCH" from "explicitly cleared"
+
+
+def _clean_dimensions(dimensions) -> list:  # noqa: ANN001
+    """Validate + normalize a route's pillar scope. None/[] both mean 'all pillars' → []."""
+    if not dimensions:
+        return []
+    bad = [d for d in dimensions if d not in specs.KNOWN_DIMENSIONS]
+    if bad:
+        raise ValidationError(
+            "unknown dimension", details={"dimensions": bad, "allowed": list(specs.KNOWN_DIMENSIONS)}
+        )
+    return list(dict.fromkeys(dimensions))  # dedupe, keep order
+
+
+def _clean_quiet_hours(quiet) -> dict:  # noqa: ANN001
+    """Validate a quiet-hours spec. Empty → {} (always on). Both start and end must be HH:MM."""
+    if not quiet:
+        return {}
+    start, end = specs._parse_hhmm(quiet.get("start")), specs._parse_hhmm(quiet.get("end"))
+    if start is None or end is None:
+        raise ValidationError(
+            "quiet_hours needs valid HH:MM start and end", details={"quiet_hours": quiet}
+        )
+    out: dict = {"start": quiet["start"], "end": quiet["end"]}
+    if quiet.get("tz"):
+        out["tz"] = quiet["tz"]
+    if quiet.get("days"):
+        days = [int(d) for d in quiet["days"]]
+        if any(d < 0 or d > 6 for d in days):
+            raise ValidationError("quiet_hours.days must be 0..6 (Mon=0)", details={"days": days})
+        out["days"] = days
+    return out
 
 
 class IntegrationService:
@@ -29,14 +62,13 @@ class IntegrationService:
         self.notifier = notifier
 
     # ----------------------------- read -----------------------------
-    def list(self, ctx: TenantContext) -> list[dict]:
+    def list(self, ctx: TenantContext, category: str | None = None) -> list[dict]:
         ctx.require(Permission.MANAGE_GROUP)
         with self.store.session(ctx) as s:
-            rows = s.scalars(
-                select(Integration)
-                .where(Integration.group_id == ctx.group_id)
-                .order_by(Integration.name)
-            ).all()
+            q = select(Integration).where(Integration.group_id == ctx.group_id)
+            if category is not None:
+                q = q.where(Integration.category == category)
+            rows = s.scalars(q.order_by(Integration.name)).all()
             return [_dict(r) for r in rows]
 
     def deliveries(self, ctx: TenantContext, integration_id: str, limit: int = 20) -> list[dict]:
@@ -65,7 +97,7 @@ class IntegrationService:
         config, secret = _split(provider, values or {})
         with self.store.session(ctx) as s:
             integ = Integration(
-                org_id=ctx.org_id, group_id=ctx.group_id, category="channel",
+                org_id=ctx.org_id, group_id=ctx.group_id, category=specs.provider_category(provider),
                 provider=provider, name=name.strip(), enabled=enabled, config=config,
                 status="active" if secret or config else "unconfigured", created_by=ctx.user_id,
             )
@@ -131,14 +163,18 @@ class IntegrationService:
             secret = self.secrets.get(ctx, integ.secret_ref) if integ.secret_ref else None
             local = bool(self.settings.is_local) if self.settings else True
             try:
-                provider = build_channel_provider(
-                    integ.provider, integ.config, secret, local=local, notifier=self.notifier
-                )
-                res = provider.send(
-                    "DV Platform test notification",
-                    f"This is a test from the '{integ.name}' {integ.provider} integration.",
-                )
-                ok, detail = res.ok, res.detail
+                if integ.category == "job_source":
+                    # Inbound source: "test" = reach it and report what we discovered.
+                    ok, detail = _test_job_source(integ.provider, integ.config, secret)
+                else:
+                    provider = build_channel_provider(
+                        integ.provider, integ.config, secret, local=local, notifier=self.notifier
+                    )
+                    res = provider.send(
+                        "DV Platform test notification",
+                        f"This is a test from the '{integ.name}' {integ.provider} integration.",
+                    )
+                    ok, detail = res.ok, res.detail
             except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"provider error: {exc}"
             s.add(NotificationDelivery(
@@ -152,6 +188,29 @@ class IntegrationService:
             audit.record(s, ctx, "integration.test", entity_type="integration", entity_id=integ.id,
                          detail={"ok": ok, "detail": detail})
             return {"ok": ok, "detail": detail}
+
+    def discover_boxes(self, ctx: TenantContext, integration_id: str, table_ref: str | None = None) -> dict:
+        """Boxes a job source exposes (name, latest status, dependencies), with an optional
+        auto-match suggestion for `table_ref` so the monitor editor can pre-fill the box. READ so
+        editors building monitors can use it, not just admins."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            integ = s.scalar(
+                select(Integration).where(
+                    Integration.id == integration_id, Integration.group_id == ctx.group_id
+                )
+            )
+            if integ is None or integ.category != "job_source":
+                raise NotFoundError("job source not found", details={"id": integration_id})
+            secret = self.secrets.get(ctx, integ.secret_ref) if (integ.secret_ref and self.secrets) else None
+        from dvp.jobs import autosys
+
+        boxes = autosys.list_boxes(integ.config or {}, secret)
+        names = [b.name for b in boxes]
+        return {
+            "boxes": [b.as_dict() for b in boxes],
+            "suggested": autosys.suggest_box(names, table_ref) if table_ref else None,
+        }
 
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
         integ = s.scalar(
@@ -176,12 +235,17 @@ class RouteService:
             ).all()
             return [_route_dict(r) for r in rows]
 
-    def create(self, ctx: TenantContext, *, event: str, min_severity: str, integration_id: str, enabled: bool = True) -> dict:
+    def create(
+        self, ctx: TenantContext, *, event: str, min_severity: str, integration_id: str,
+        enabled: bool = True, monitor_id: str | None = None, dimensions=None, quiet_hours=None,  # noqa: ANN001
+    ) -> dict:
         ctx.require(Permission.MANAGE_GROUP)
         if event not in _EVENTS:
             raise ValidationError("unknown event", details={"event": event, "allowed": list(_EVENTS)})
         if min_severity not in specs.SEVERITY_ORDER:
             raise ValidationError("unknown severity", details={"min_severity": min_severity})
+        dims = _clean_dimensions(dimensions)
+        quiet = _clean_quiet_hours(quiet_hours)
         with self.store.session(ctx) as s:
             integ = s.scalar(
                 select(Integration).where(
@@ -190,17 +254,24 @@ class RouteService:
             )
             if integ is None:
                 raise ValidationError("integration not found", details={"integration_id": integration_id})
+            if monitor_id is not None:
+                self._check_monitor(s, ctx, monitor_id)
             r = NotificationRoute(
                 org_id=ctx.org_id, group_id=ctx.group_id, event=event, min_severity=min_severity,
                 integration_id=integration_id, enabled=enabled, created_by=ctx.user_id,
+                monitor_id=monitor_id, dimensions=dims, quiet_hours=quiet,
             )
             s.add(r)
             s.flush()
             audit.record(s, ctx, "route.create", entity_type="notification_route", entity_id=r.id,
-                         detail={"event": event, "integration_id": integration_id})
+                         detail={"event": event, "integration_id": integration_id,
+                                 "monitor_id": monitor_id, "dimensions": dims})
             return _route_dict(r)
 
-    def update(self, ctx: TenantContext, route_id: str, *, min_severity=None, enabled=None) -> dict:  # noqa: ANN001
+    def update(
+        self, ctx: TenantContext, route_id: str, *, min_severity=None, enabled=None,  # noqa: ANN001
+        monitor_id=_UNSET, dimensions=_UNSET, quiet_hours=_UNSET,
+    ) -> dict:
         ctx.require(Permission.MANAGE_GROUP)
         with self.store.session(ctx) as s:
             r = s.scalar(
@@ -216,8 +287,24 @@ class RouteService:
                 r.min_severity = min_severity
             if enabled is not None:
                 r.enabled = bool(enabled)
+            if monitor_id is not _UNSET:
+                if monitor_id is not None:
+                    self._check_monitor(s, ctx, monitor_id)
+                r.monitor_id = monitor_id
+            if dimensions is not _UNSET:
+                r.dimensions = _clean_dimensions(dimensions)
+            if quiet_hours is not _UNSET:
+                r.quiet_hours = _clean_quiet_hours(quiet_hours)
             audit.record(s, ctx, "route.update", entity_type="notification_route", entity_id=r.id)
             return _route_dict(r)
+
+    @staticmethod
+    def _check_monitor(s, ctx: TenantContext, monitor_id: str) -> None:  # noqa: ANN001
+        m = s.scalar(
+            select(Monitor).where(Monitor.id == monitor_id, Monitor.group_id == ctx.group_id)
+        )
+        if m is None:
+            raise ValidationError("monitor not found", details={"monitor_id": monitor_id})
 
     def delete(self, ctx: TenantContext, route_id: str) -> None:
         ctx.require(Permission.MANAGE_GROUP)
@@ -231,6 +318,15 @@ class RouteService:
                 raise NotFoundError("route not found", details={"id": route_id})
             audit.record(s, ctx, "route.delete", entity_type="notification_route", entity_id=route_id)
             s.delete(r)
+
+
+def _test_job_source(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:
+    """Connectivity check for an inbound job source (Autosys, …)."""
+    if provider == "autosys":
+        from dvp.jobs import autosys
+
+        return autosys.test_connection(config or {}, secret)
+    return False, f"unknown job source provider: {provider}"
 
 
 def _split(provider: str, values: dict) -> tuple[dict, dict]:
@@ -266,6 +362,9 @@ def _route_dict(r: NotificationRoute) -> dict:
         "min_severity": r.min_severity,
         "integration_id": r.integration_id,
         "enabled": r.enabled,
+        "monitor_id": r.monitor_id,
+        "dimensions": r.dimensions or [],
+        "quiet_hours": r.quiet_hours or {},
     }
 
 

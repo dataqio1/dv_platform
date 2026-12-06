@@ -161,12 +161,12 @@ class IncidentService:
             if active_only:
                 q = q.where(or_(Incident.status == "open", Incident.status == "acknowledged"))
             q = q.order_by(Incident.updated_at.desc())
-            return [_dict(i) for i in s.scalars(q).all()]
+            return _attach_names(s, [_dict(i) for i in s.scalars(q).all()])
 
     def get(self, ctx: TenantContext, incident_id: str) -> dict:
         ctx.require(Permission.READ)
         with self.store.session(ctx) as s:
-            return _dict(self._load(s, ctx, incident_id))
+            return _attach_names(s, [_dict(self._load(s, ctx, incident_id))])[0]
 
     def set_status(self, ctx: TenantContext, incident_id: str, status: str) -> dict:
         ctx.require(Permission.WRITE)
@@ -367,6 +367,20 @@ def _dict(i: Incident) -> dict:
         "silence_note": i.silence_note,
         "ticket_url": i.ticket_url,
     }
+
+
+def _attach_names(s, dicts: list[dict]) -> list[dict]:  # noqa: ANN001
+    """Resolve resolved_by / silenced_by user ids to display names (one batched query) so the UI
+    can show who resolved/silenced an incident, not a raw id."""
+    ids = {d[k] for d in dicts for k in ("resolved_by", "silenced_by") if d.get(k)}
+    names = (
+        {u.id: (u.display_name or u.email) for u in s.scalars(select(User).where(User.id.in_(ids))).all()}
+        if ids else {}
+    )
+    for d in dicts:
+        d["resolved_by_name"] = names.get(d.get("resolved_by")) if d.get("resolved_by") else None
+        d["silenced_by_name"] = names.get(d.get("silenced_by")) if d.get("silenced_by") else None
+    return dicts
 
 
 def _is_silenced(i: Incident) -> bool:

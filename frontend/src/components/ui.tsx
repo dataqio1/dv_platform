@@ -42,10 +42,10 @@ export function HealthBadge({ status, label, title }: { status: Health; label?: 
   );
 }
 
-export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
+export function Card({ children, className = "", id }: { children: ReactNode; className?: string; id?: string }) {
   // shadow-card matches the Figma/Observability design system (vex.tsx).
   return (
-    <div className={`rounded-xl border border-slate-200 bg-white shadow-card ${className}`}>{children}</div>
+    <div id={id} className={`rounded-xl border border-slate-200 bg-white shadow-card ${className}`}>{children}</div>
   );
 }
 

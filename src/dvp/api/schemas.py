@@ -87,7 +87,27 @@ class FreshnessPolicy(BaseModel):
     `file_arrival` = newest file's last-modified time (S3/local files); `auto` =
     watermark when a column is set, else file arrival when the connector supports it."""
 
-    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival"])
+    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival", "custom_sql", "autosys"])
+    # Custom freshness: read the load time from a separate control/audit table. `sql` runs per table
+    # with the object name substituted (<table_name> → base table, _VW trimmed); the returned row's
+    # `end_column` is the last load, `begin_column` kept as context. Used when source=custom_sql.
+    sql: str | None = Field(default=None, description="Monitor-level control-table freshness query")
+    begin_column: str | None = Field(default=None, examples=["BATCH_START_TS"])
+    end_column: str | None = Field(default=None, examples=["BATCH_END_TS"])
+    # Autosys freshness (source=autosys): the table is fresh as of the last SUCCESSFUL run of the
+    # job that loads it. `job` is the job name/glob (defaults to the table name). Runs come from the
+    # AE REST API (`base_url` + `token`) or an inline `runs` list (demo/tests — real data, no server).
+    # The Autosys box (ETL pipeline) + optional task names (child jobs) that load this table. The
+    # table is fresh as of the latest SUCCESSFUL run among them; a failed watched job is surfaced.
+    box: str | None = Field(default=None, examples=["LOAD_ORDERS_BOX"])
+    tasks: list[str] | None = Field(default=None, examples=[["EXTRACT_ORDERS", "MERGE_ORDERS"]])
+    job: str | None = Field(default=None, examples=["LOAD_ORDERS", "LOAD_*"])  # back-compat single name
+    # Preferred: reference a per-team Autosys job source configured once in Integrations (URL + token
+    # in the SecretStore). base_url/token below are the inline fallback; runs is for demo/tests.
+    job_source_id: str | None = Field(default=None, description="Autosys job source (integration) id")
+    base_url: str | None = Field(default=None, description="Autosys AE REST endpoint for job status")
+    token: str | None = Field(default=None, description="Bearer token for the AE REST API")
+    runs: list[dict] | None = Field(default=None, description="Inline job runs (demo/tests)")
     mode: str = Field(default="staleness", examples=["staleness", "deadline"])
     cadence_hours: float = Field(default=24, gt=0, description="How often new data is expected")
     warn_after_hours: float = Field(default=24, gt=0, description="Warn when data older than this")
@@ -557,6 +577,9 @@ class MetadataConventionCreate(BaseModel):
     name: str = Field(examples=["IDMC-CDC", "S3-Loader"])
     roles: dict = Field(examples=[{"updated_at": "AUDIT_UPDATE_TS", "batch_id": "TASK_RUN_ID"}])
     scd2: dict | None = None
+    freshness: dict | None = Field(
+        default=None, examples=[{"begin_column": "BATCH_START_TS", "end_column": "BATCH_END_TS"}]
+    )
 
 
 class MetadataConventionUpdate(BaseModel):
@@ -633,11 +656,25 @@ class RouteCreate(BaseModel):
     min_severity: str = Field(default="warning", examples=["info", "warning", "critical"])
     integration_id: str
     enabled: bool = True
+    # Optional narrowing — all default to "match everything".
+    monitor_id: str | None = Field(default=None, description="only this monitor (null = any)")
+    dimensions: list[str] | None = Field(
+        default=None, examples=[["freshness", "volume"]], description="only these pillars ([] = any)"
+    )
+    quiet_hours: dict | None = Field(
+        default=None,
+        examples=[{"start": "22:00", "end": "06:00", "tz": "America/New_York", "days": [0, 1, 2, 3, 4]}],
+        description="suppress delivery during this daily window ({} = always on)",
+    )
 
 
 class RouteUpdate(BaseModel):
     min_severity: str | None = Field(default=None, examples=["warning", "critical"])
     enabled: bool | None = None
+    # Present-but-null clears a filter; omitted leaves it unchanged (see router: model_fields_set).
+    monitor_id: str | None = None
+    dimensions: list[str] | None = None
+    quiet_hours: dict | None = None
 
 
 class MetricCreate(BaseModel):

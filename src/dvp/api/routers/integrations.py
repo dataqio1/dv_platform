@@ -45,6 +45,7 @@ def create_route(body: RouteCreate, ctx: ContextDep, container: ContainerDep) ->
         _rsvc(container).create(
             ctx, event=body.event, min_severity=body.min_severity,
             integration_id=body.integration_id, enabled=body.enabled,
+            monitor_id=body.monitor_id, dimensions=body.dimensions, quiet_hours=body.quiet_hours,
         )
     )
 
@@ -53,9 +54,11 @@ def create_route(body: RouteCreate, ctx: ContextDep, container: ContainerDep) ->
 def update_route(
     route_id: str, body: RouteUpdate, ctx: ContextDep, container: ContainerDep
 ) -> ApiResponse[dict]:
-    return ApiResponse.ok(
-        _rsvc(container).update(ctx, route_id, min_severity=body.min_severity, enabled=body.enabled)
-    )
+    # Only forward fields the client actually sent, so a present-but-null clears a filter while an
+    # omitted field is left untouched (the service uses a sentinel to tell them apart).
+    fs = body.model_fields_set
+    kwargs = {k: getattr(body, k) for k in ("min_severity", "enabled", "monitor_id", "dimensions", "quiet_hours") if k in fs}
+    return ApiResponse.ok(_rsvc(container).update(ctx, route_id, **kwargs))
 
 
 @router.delete("/routes/{route_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -66,8 +69,20 @@ def delete_route(route_id: str, ctx: ContextDep, container: ContainerDep) -> Res
 
 # --- integrations ---
 @router.get("")
-def list_integrations(ctx: ContextDep, container: ContainerDep) -> ApiResponse[list[dict]]:
-    return ApiResponse.ok(_isvc(container).list(ctx))
+def list_integrations(
+    ctx: ContextDep, container: ContainerDep,
+    category: str | None = Query(default=None, description="channel | job_source"),
+) -> ApiResponse[list[dict]]:
+    return ApiResponse.ok(_isvc(container).list(ctx, category=category))
+
+
+@router.get("/{integration_id}/boxes")
+def discover_boxes(
+    integration_id: str, ctx: ContextDep, container: ContainerDep,
+    table_ref: str | None = Query(default=None, description="auto-match a box to this table"),
+) -> ApiResponse[dict]:
+    """Discover the boxes an Autosys job source exposes (for the freshness box picker)."""
+    return ApiResponse.ok(_isvc(container).discover_boxes(ctx, integration_id, table_ref))
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

@@ -1,7 +1,7 @@
-"""Copy a varied-shape set of TPC-H tables from Snowflake into the new Oracle (DATAQ schema).
+"""Copy a varied-shape set of TPC-H tables from Snowflake into the new Oracle (DVP schema).
 
 Source : SNOWFLAKE_SAMPLE_DATA.TPCH_SF1.{REGION,NATION,SUPPLIER,CUSTOMER,ORDERS}
-Target : Oracle DATAQ.<TABLE>  (structure derived from the Snowflake column metadata)
+Target : Oracle DVP.<TABLE>  (structure derived from the Snowflake column metadata)
 
 Rows are streamed SF->Oracle in batches (fetchmany/executemany) so ORDERS (1.5M) stays bounded
 in memory. Each table is dropped+recreated, loaded, then row counts are verified on both sides.
@@ -19,12 +19,12 @@ from dvp.connectors.registry import build_connector
 from dvp.db.models import Connection
 from dvp.services.tenancy import bootstrap_local_tenant, resolve_context
 
-ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"      # oracle-dataq -> DATAQ @ new VM
+ORACLE_CONN = "16a1a10c-a53f-4937-b73e-8b010330488a"      # oracle-dvp -> DVP @ new VM
 SNOWFLAKE_CONN = "3ba56de1-5484-49a6-8f65-a4a71d39babe"   # snowflake-dwh-test
 
 SRC_SCHEMA = "SNOWFLAKE_SAMPLE_DATA.TPCH_SF1"
 INFO_SCHEMA = "SNOWFLAKE_SAMPLE_DATA.INFORMATION_SCHEMA.COLUMNS"
-TARGET_SCHEMA = "DATAQ"
+TARGET_SCHEMA = "DVP"
 TABLES = ["REGION", "NATION", "SUPPLIER", "CUSTOMER", "ORDERS"]
 BATCH = 50_000
 
@@ -114,7 +114,7 @@ def main():
     finally:
         sfc.close()
         orac.close()
-    print("\nDone. Oracle tables created in DATAQ:", ", ".join(TABLES))
+    print("\nDone. Oracle tables created in DVP:", ", ".join(TABLES))
 
 
 if __name__ == "__main__":

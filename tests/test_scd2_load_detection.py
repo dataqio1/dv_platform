@@ -175,6 +175,22 @@ def test_classify_endpoint_is_convention_first(client):
     assert d["effective_from_column"] == "VALID_FROM" and d["effective_to_column"] == "EXPIRY"
 
 
+def test_classify_surfaces_convention_role_on_any_pattern(client):
+    # A convention declares batch_id → INGEST_BATCH_ID. The table has no temporal signal (classifies
+    # as full_snapshot), but the declared column exists — so it must still be surfaced. (Regression:
+    # auto-detect used to drop batch_id for non-SCD2/CDC/append tables, forcing manual entry.)
+    body = {
+        "columns": [{"name": "ID"}, {"name": "NAME"}, {"name": "INGEST_BATCH_ID"}],
+        "convention": {"batch_id": "INGEST_BATCH_ID"},
+    }
+    d = client.post(f"{API}/table-metadata/classify", json=body).json()["data"]
+    assert d["load_pattern"] == "full_snapshot"
+    assert d["batch_id_column"] == "INGEST_BATCH_ID"
+    # And without the convention, nothing is guessed for an un-hinted column.
+    d2 = client.post(f"{API}/table-metadata/classify", json={"columns": body["columns"]}).json()["data"]
+    assert "batch_id_column" not in d2
+
+
 # ----------------------------- API: load-aware rule pack + provenance -----------------------------
 def _scd2_connection(client) -> str:
     return client.post(

@@ -67,13 +67,13 @@ def test_scheduler_run_once(container, ctx, settings):
     cards = TableObservabilityService(container.metadata).get_table_pillars(ctx, mid, TABLE)
     by = {c["pillar"]: c for c in cards["pillars"]}
     assert by["volume"]["headline"] == "2 rows"
-    assert cards["query_shape"] == "check"
+    # First run (even via the scheduler) is a full profile — scores Quality so it's not "Learning".
+    assert cards["query_shape"] == "full_profile"
     assert "max_watermark" in cards["queries"]
-    assert "count_star_and_null_rates" not in cards["queries"]
-    # a scheduled check doesn't score quality, but the pillar stays configured (shows why).
+    assert "count_star_and_null_rates" in cards["queries"]
+    # the first scheduled run is a full profile, so Quality is scored (not stuck "Learning").
     assert by["quality"]["configured"] is True
-    assert by["quality"]["status"] == "unknown"
-    assert by["quality"]["headline"] == "The last check did not score columns"
+    assert by["quality"]["status"] != "unknown"
 
     # the rule was evaluated and recorded
     hist = RuleEvaluationService(container.metadata).history(ctx, mid, rid)

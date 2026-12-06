@@ -142,6 +142,17 @@ export interface MetadataConvention {
   name: string;
   roles: Record<string, string>;
   scd2?: Record<string, unknown> | null;
+  // Control-table freshness declared by the tool. `batch_control` carries the full SQL + columns in
+  // the YAML (keyed by batch id); the older begin/end-only form has the SQL entered per monitor.
+  freshness?: {
+    source?: string | null;
+    sql?: string | null;
+    batch_id_column?: string | null;
+    begin_column?: string | null;
+    end_column?: string | null;
+    status_column?: string | null;
+    success_value?: string | null;
+  } | null;
   system: boolean;
 }
 
@@ -261,6 +272,23 @@ export interface IntegrationSpecs {
   providers: IntegrationProviderSpec[];
   events: string[];
   severities: string[];
+  dimensions?: string[];
+}
+
+/** A tenant (team) the signed-in user may act within — one per /me/groups entry. */
+export interface TeamInfo {
+  user_id: string;
+  org_id: string;
+  group_id: string;
+  name: string;
+  role: string;
+}
+
+export interface QuietHours {
+  start: string; // "HH:MM"
+  end: string;   // "HH:MM"
+  tz?: string;
+  days?: number[]; // weekday ints, Mon=0
 }
 
 export interface NotificationRoute {
@@ -269,6 +297,9 @@ export interface NotificationRoute {
   min_severity: string;
   integration_id: string;
   enabled: boolean;
+  monitor_id?: string | null;
+  dimensions?: string[];
+  quiet_hours?: QuietHours | Record<string, never>;
 }
 
 // ---- Historical-baseline metrics ----
@@ -372,7 +403,7 @@ export interface Monitor {
   metadata_convention_ids?: string[] | null;
 }
 
-export type FreshnessSource = "auto" | "watermark" | "file_arrival";
+export type FreshnessSource = "auto" | "watermark" | "file_arrival" | "autosys";
 
 export interface AlertPolicy {
   freshness: {
@@ -380,6 +411,10 @@ export interface AlertPolicy {
     cadence_hours: number;
     warn_after_hours: number;
     severe_after_hours: number;
+    box?: string; // Autosys box (ETL pipeline) that loads this table
+    tasks?: string[]; // specific task (child job) names within the box to watch
+    job?: string; // back-compat single box/job name/glob; blank = each table's own name
+    job_source_id?: string; // the team's Autosys job source (configured once in Integrations)
   };
   quality: { warn_below: number; severe_below: number };
   volume: { warn_pct: number | null; severe_pct: number | null };
@@ -495,6 +530,9 @@ export interface TablePillars {
   queries?: string[];
   watermark_column: string | null;
   suggested_watermark?: { column: string; type: string } | null;
+  // Where freshness is resolved from: explicit | auto_scd2 | warehouse | file_arrival | none.
+  freshness_source_kind?: string;
+  freshness_column?: string | null;
   load_type?: string;
   load_pattern?: string;
   load_pattern_source?: string;
@@ -532,6 +570,9 @@ export interface HistoryPoint {
   anomaly?: boolean;
   direction?: string;
   score?: number;
+  // Freshness "load time-of-day" troubleshooting fields (shown in the tooltip).
+  batchId?: string | number | null;
+  durationSec?: number | null;
 }
 
 export interface ColumnStat {
@@ -759,6 +800,7 @@ export interface Incident {
   resolved_at: string | null;
   resolution?: string | null;
   resolved_by?: string | null;
+  resolved_by_name?: string | null;
   silenced?: boolean;
   silenced_until?: string | null;
   silenced_by?: string | null;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
-import type { Integration, IntegrationSpecs, NotificationRoute, SystemInfo } from "../../types";
+import type { Integration, IntegrationSpecs, Monitor, NotificationRoute, SystemInfo } from "../../types";
 import { Button, Card, EmptyState, Field, HealthBadge, Spinner, TextInput } from "../../components/ui";
 import { Combobox } from "../../components/Combobox";
 import { SortTh, useSort } from "../../components/sortable";
@@ -12,6 +12,12 @@ export default function Integrations() {
   const [specs, setSpecs] = useState<IntegrationSpecs | null>(null);
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [channels, setChannels] = useState<Integration[]>([]);
+  const [jobSources, setJobSources] = useState<Integration[]>([]);
+  // add-job-source (Autosys) form
+  const [jsName, setJsName] = useState("");
+  const [jsUrl, setJsUrl] = useState("");
+  const [jsToken, setJsToken] = useState("");
+  const [jsBusy, setJsBusy] = useState(false);
   const [routes, setRoutes] = useState<NotificationRoute[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -25,14 +31,22 @@ export default function Integrations() {
   const [testResult, setTestResult] = useState<Record<string, string>>({});
 
   // add-route form
+  const [monitors, setMonitors] = useState<Monitor[]>([]);
   const [routeInteg, setRouteInteg] = useState("");
   const [routeSev, setRouteSev] = useState("warning");
+  const [routeMonitor, setRouteMonitor] = useState(""); // "" = all monitors
+  const [routeDims, setRouteDims] = useState<string[]>([]); // [] = all pillars
+  const [quietOn, setQuietOn] = useState(false);
+  const [quietStart, setQuietStart] = useState("22:00");
+  const [quietEnd, setQuietEnd] = useState("06:00");
+  const [quietTz, setQuietTz] = useState("");
 
   const reload = useCallback(() => {
-    Promise.all([api.listIntegrations(), api.listRoutes()])
-      .then(([i, r]) => {
+    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source")])
+      .then(([i, r, j]) => {
         setChannels(i.data);
         setRoutes(r.data);
+        setJobSources(j.data);
       })
       .catch((e) => setErr((e as Error).message))
       .finally(() => setLoaded(true));
@@ -41,6 +55,7 @@ export default function Integrations() {
   useEffect(() => {
     api.integrationSpecs().then((r) => setSpecs(r.data)).catch((e) => setSpecsErr((e as Error).message));
     api.systemInfo().then((r) => setSys(r.data)).catch(() => undefined);
+    api.listMonitors().then((r) => setMonitors(r.data)).catch(() => undefined);
     reload();
   }, [reload]);
 
@@ -64,6 +79,24 @@ export default function Integrations() {
     }
   };
 
+  const addJobSource = async () => {
+    if (!jsName.trim() || !jsUrl.trim()) return;
+    setJsBusy(true);
+    setErr(null);
+    try {
+      await api.createIntegration({
+        provider: "autosys", name: jsName,
+        values: { base_url: jsUrl, api_token: jsToken },
+      });
+      setJsName(""); setJsUrl(""); setJsToken("");
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setJsBusy(false);
+    }
+  };
+
   const toggle = async (c: Integration) => {
     await api.updateIntegration(c.id, { enabled: !c.enabled }).catch((e) => setErr((e as Error).message));
     reload();
@@ -79,11 +112,27 @@ export default function Integrations() {
     reload();
   };
 
+  const toggleDim = (d: string) =>
+    setRouteDims((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d]));
+
   const addRoute = async () => {
     if (!routeInteg) return;
     setErr(null);
     try {
-      await api.createRoute({ event: "incident_opened", min_severity: routeSev, integration_id: routeInteg });
+      await api.createRoute({
+        event: "incident_opened",
+        min_severity: routeSev,
+        integration_id: routeInteg,
+        monitor_id: routeMonitor || undefined,
+        dimensions: routeDims.length ? routeDims : undefined,
+        quiet_hours:
+          quietOn && quietStart && quietEnd
+            ? { start: quietStart, end: quietEnd, ...(quietTz ? { tz: quietTz } : {}) }
+            : undefined,
+      });
+      setRouteMonitor("");
+      setRouteDims([]);
+      setQuietOn(false);
       reload();
     } catch (e) {
       setErr((e as Error).message);
@@ -95,6 +144,7 @@ export default function Integrations() {
   };
 
   const integName = (id: string) => channels.find((c) => c.id === id)?.name ?? id.slice(0, 8);
+  const monName = (id: string) => monitors.find((m) => m.id === id)?.name ?? id.slice(0, 8);
   const { sorted: sortedChannels, sort, requestSort } = useSort(channels, {
     channel: (c) => c.name,
     status: (c) => (c.enabled ? c.status : "disabled"),
@@ -136,7 +186,7 @@ export default function Integrations() {
                 setValues({});
               }}
               allowCustom={false}
-              options={specs.providers.map((p) => ({ value: p.provider, label: p.label }))}
+              options={specs.providers.filter((p) => (p.category ?? "channel") === "channel").map((p) => ({ value: p.provider, label: p.label }))}
             />
           </Field>
           <Field label="Name">
@@ -209,49 +259,173 @@ export default function Integrations() {
         </Card>
       )}
 
+      {/* Job sources (Autosys) — inbound ETL job status for freshness */}
+      <div>
+        <div className="mb-2 text-sm font-semibold text-navy">Job sources</div>
+        <Card className="space-y-3 p-4">
+          <p className="text-xs text-slate-500">
+            Connect Autosys once. We discover its boxes and run status; a monitor's freshness can then
+            read "fresh as of the box's last successful run" — no per-monitor URL or token.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr,1.4fr,1fr,auto] sm:items-end">
+            <Field label="Name">
+              <TextInput value={jsName} onChange={(e) => setJsName(e.target.value)} placeholder="prod-autosys" />
+            </Field>
+            <Field label="AE REST base URL">
+              <TextInput value={jsUrl} onChange={(e) => setJsUrl(e.target.value)} placeholder="https://autosys.example/ae" />
+            </Field>
+            <Field label="API token">
+              <input
+                type="password"
+                value={jsToken}
+                onChange={(e) => setJsToken(e.target.value)}
+                placeholder="stored encrypted"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+              />
+            </Field>
+            <Button onClick={addJobSource} disabled={jsBusy || !jsName.trim() || !jsUrl.trim()}>
+              Add source
+            </Button>
+          </div>
+          {jobSources.length === 0 ? (
+            <p className="text-xs text-slate-400">No job sources yet.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {jobSources.map((j) => (
+                <li key={j.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium text-navy">{j.name}</span>
+                    <span className="ml-2 text-xs text-slate-400">
+                      {String((j.config as Record<string, unknown>)?.base_url ?? "")}{j.has_secret ? " · token set" : " · no token"}
+                    </span>
+                    {testResult[j.id] && <span className="ml-2 text-xs text-slate-500">{testResult[j.id]}</span>}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3">
+                    <button onClick={() => test(j)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
+                    <button onClick={() => remove(j)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
       {/* Routing rules */}
       <div>
         <div className="mb-2 text-sm font-semibold text-navy">Incident routing</div>
         <Card className="space-y-3 p-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr,180px,auto] sm:items-end">
-            <Field label="When an incident opens, notify">
-              <Combobox
-                value={routeInteg}
-                onChange={setRouteInteg}
-                allowCustom={false}
-                placeholder="select a channel"
-                options={channels.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
-              />
-            </Field>
-            <Field label="At or above severity">
-              <Combobox
-                value={routeSev}
-                onChange={setRouteSev}
-                allowCustom={false}
-                options={specs.severities.map((s) => ({ value: s, label: s }))}
-              />
-            </Field>
-            <Button onClick={addRoute} disabled={!routeInteg}>Add rule</Button>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Field label="When an incident opens, notify">
+                <Combobox
+                  value={routeInteg}
+                  onChange={setRouteInteg}
+                  allowCustom={false}
+                  placeholder="select a channel"
+                  options={channels.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
+                />
+              </Field>
+              <Field label="At or above severity">
+                <Combobox
+                  value={routeSev}
+                  onChange={setRouteSev}
+                  allowCustom={false}
+                  options={specs.severities.map((s) => ({ value: s, label: s }))}
+                />
+              </Field>
+              <Field label="For monitor">
+                <Combobox
+                  value={routeMonitor}
+                  onChange={setRouteMonitor}
+                  allowCustom={false}
+                  options={[{ value: "", label: "All monitors" }, ...monitors.map((m) => ({ value: m.id, label: m.name }))]}
+                />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Pillars">
+                <div className="flex flex-wrap gap-1.5">
+                  {(specs.dimensions ?? []).map((d) => {
+                    const on = routeDims.includes(d);
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => toggleDim(d)}
+                        className={`rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ${
+                          on ? "bg-teal/10 text-teal-700 ring-teal/30" : "bg-slate-50 text-slate-500 ring-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        {d}
+                      </button>
+                    );
+                  })}
+                  <span className="self-center text-[11px] text-slate-400">
+                    {routeDims.length ? "selected only" : "all pillars"}
+                  </span>
+                </div>
+              </Field>
+              <Field label="Quiet hours">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <label className="flex items-center gap-1.5 text-slate-600">
+                    <input type="checkbox" checked={quietOn} onChange={(e) => setQuietOn(e.target.checked)} />
+                    Mute during
+                  </label>
+                  <input type="time" value={quietStart} disabled={!quietOn} onChange={(e) => setQuietStart(e.target.value)}
+                    className="rounded border border-slate-300 px-1.5 py-1 text-sm disabled:bg-slate-50" />
+                  <span className="text-slate-400">–</span>
+                  <input type="time" value={quietEnd} disabled={!quietOn} onChange={(e) => setQuietEnd(e.target.value)}
+                    className="rounded border border-slate-300 px-1.5 py-1 text-sm disabled:bg-slate-50" />
+                  <input type="text" value={quietTz} disabled={!quietOn} placeholder="tz (e.g. America/New_York)"
+                    onChange={(e) => setQuietTz(e.target.value)}
+                    className="min-w-[160px] flex-1 rounded border border-slate-300 px-2 py-1 text-sm disabled:bg-slate-50" />
+                </div>
+              </Field>
+            </div>
+
+            <div className="flex justify-end">
+              <Button onClick={addRoute} disabled={!routeInteg}>Add rule</Button>
+            </div>
           </div>
 
           {routes.length === 0 ? (
             <p className="text-xs text-slate-400">No routing rules — incidents won't notify anyone yet.</p>
           ) : (
             <ul className="divide-y divide-slate-100">
-              {routes.map((r) => (
-                <li key={r.id} className="flex items-center justify-between py-2 text-sm">
-                  <span className="text-slate-600">
-                    <span className="font-medium text-navy">{r.event.replace("_", " ")}</span>
-                    {" ≥ "}
-                    <span className="font-medium">{r.min_severity}</span>
-                    {" → "}
-                    {integName(r.integration_id)}
-                  </span>
-                  <button onClick={() => removeRoute(r)} className="text-xs text-slate-400 hover:text-rose-600">
-                    Remove
-                  </button>
-                </li>
-              ))}
+              {routes.map((r) => {
+                const q = r.quiet_hours as { start?: string; end?: string; tz?: string } | undefined;
+                return (
+                  <li key={r.id} className="flex items-start justify-between py-2 text-sm">
+                    <div className="text-slate-600">
+                      <div>
+                        <span className="font-medium text-navy">{r.event.replace("_", " ")}</span>
+                        {" ≥ "}
+                        <span className="font-medium">{r.min_severity}</span>
+                        {" → "}
+                        {integName(r.integration_id)}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap gap-1.5 text-[11px] text-slate-400">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5">
+                          {r.monitor_id ? monName(r.monitor_id) : "all monitors"}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 capitalize">
+                          {r.dimensions && r.dimensions.length ? r.dimensions.join(", ") : "all pillars"}
+                        </span>
+                        {q?.start && q?.end && (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-700">
+                            quiet {q.start}–{q.end}{q.tz ? ` ${q.tz}` : ""}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button onClick={() => removeRoute(r)} className="text-xs text-slate-400 hover:text-rose-600">
+                      Remove
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </Card>

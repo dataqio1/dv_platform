@@ -19,7 +19,7 @@ Full textual analysis already done (see below). Frame ids for screenshotting:
 `51:10654`, `51:10929`, `51:11188`, `19:3838`, `19:4211`, `19:4686`, `37:6068`, `37:5680`,
 `37:5474`, `37:5275`.
 Extracted XML cached at `/tmp/figma.xml` (parser scripts `/tmp/parse.py`, `/tmp/content2.py`).
-Raw metadata: `/Users/dhiraj/.claude/projects/-Users-dhiraj-Documents-dataq-dv-platform/e5542a0f-228a-46a0-8e54-95f85317530e/tool-results/mcp-figma-get_metadata-1792508153339.txt`
+Raw metadata: `/Users/dhiraj/.claude/projects/-Users-dhiraj-Documents-dvp-platform/e5542a0f-228a-46a0-8e54-95f85317530e/tool-results/mcp-figma-get_metadata-1792508153339.txt`
 
 ### Product model from the design
 5 pillars: **Freshness, Volume, Schema, Distribution, Data Quality** (key integrity + custom SQL).

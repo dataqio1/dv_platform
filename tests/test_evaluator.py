@@ -182,20 +182,22 @@ def test_run_monitor_profiles_and_evaluates(client):
         },
     )
 
+    first = client.post(f"{API}/monitors/{mid}:run").json()["data"]
+    assert first["rules_evaluated"] == 2
+    assert first["tables"][0]["table_ref"] == TABLE
+    assert first["query_shape"] == "full_profile"  # first run is a full profile (scores Quality)
+    # A subsequent run the same day is a cheap check — no full column scan.
     summary = client.post(f"{API}/monitors/{mid}:run").json()["data"]
-    assert summary["rules_evaluated"] == 2
-    assert summary["tables"][0]["table_ref"] == TABLE
     assert summary["query_shape"] == "check"
     assert "count_star_and_null_rates" not in summary["tables"][0]["queries"]
 
-    # a check measures volume and schema but does not score quality yet. The quality pillar is
-    # still "configured" (it's in play) — the UI shows WHY there's no score, not a setup prompt.
+    # The first run was a full profile, so Quality is scored and stays scored through later checks
+    # (a check measures volume/schema and leaves the prior quality score in place).
     cards = client.get(f"{API}/monitors/{mid}/tables/{TABLE}/pillars").json()["data"]
     by = {c["pillar"]: c for c in cards["pillars"]}
     assert by["volume"]["headline"] == "3 rows"
     assert by["quality"]["configured"] is True
-    assert by["quality"]["status"] == "unknown"
-    assert by["quality"]["headline"] == "The last check did not score columns"
+    assert by["quality"]["status"] != "unknown"  # scored on the first full run, not "Learning"
     assert cards["query_shape"] == "check"
     assert by["schema"]["headline"] == "4 columns"
 
