@@ -12,13 +12,46 @@ from dvp.abstractions.secret_store import SecretStore, secret_path
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Integration, NotificationDelivery, NotificationRoute
+from dvp.db.models import Integration, Monitor, NotificationDelivery, NotificationRoute
 from dvp.db.session import MetadataStore
 from dvp.integrations import specs
 from dvp.integrations.providers import build_channel_provider
 from dvp.services import audit
 
 _EVENTS = ("incident_opened",)
+_UNSET = object()  # sentinel: distinguish "field omitted from PATCH" from "explicitly cleared"
+
+
+def _clean_dimensions(dimensions) -> list:  # noqa: ANN001
+    """Validate + normalize a route's pillar scope. None/[] both mean 'all pillars' → []."""
+    if not dimensions:
+        return []
+    bad = [d for d in dimensions if d not in specs.KNOWN_DIMENSIONS]
+    if bad:
+        raise ValidationError(
+            "unknown dimension", details={"dimensions": bad, "allowed": list(specs.KNOWN_DIMENSIONS)}
+        )
+    return list(dict.fromkeys(dimensions))  # dedupe, keep order
+
+
+def _clean_quiet_hours(quiet) -> dict:  # noqa: ANN001
+    """Validate a quiet-hours spec. Empty → {} (always on). Both start and end must be HH:MM."""
+    if not quiet:
+        return {}
+    start, end = specs._parse_hhmm(quiet.get("start")), specs._parse_hhmm(quiet.get("end"))
+    if start is None or end is None:
+        raise ValidationError(
+            "quiet_hours needs valid HH:MM start and end", details={"quiet_hours": quiet}
+        )
+    out: dict = {"start": quiet["start"], "end": quiet["end"]}
+    if quiet.get("tz"):
+        out["tz"] = quiet["tz"]
+    if quiet.get("days"):
+        days = [int(d) for d in quiet["days"]]
+        if any(d < 0 or d > 6 for d in days):
+            raise ValidationError("quiet_hours.days must be 0..6 (Mon=0)", details={"days": days})
+        out["days"] = days
+    return out
 
 
 class IntegrationService:
@@ -176,12 +209,17 @@ class RouteService:
             ).all()
             return [_route_dict(r) for r in rows]
 
-    def create(self, ctx: TenantContext, *, event: str, min_severity: str, integration_id: str, enabled: bool = True) -> dict:
+    def create(
+        self, ctx: TenantContext, *, event: str, min_severity: str, integration_id: str,
+        enabled: bool = True, monitor_id: str | None = None, dimensions=None, quiet_hours=None,  # noqa: ANN001
+    ) -> dict:
         ctx.require(Permission.MANAGE_GROUP)
         if event not in _EVENTS:
             raise ValidationError("unknown event", details={"event": event, "allowed": list(_EVENTS)})
         if min_severity not in specs.SEVERITY_ORDER:
             raise ValidationError("unknown severity", details={"min_severity": min_severity})
+        dims = _clean_dimensions(dimensions)
+        quiet = _clean_quiet_hours(quiet_hours)
         with self.store.session(ctx) as s:
             integ = s.scalar(
                 select(Integration).where(
@@ -190,17 +228,24 @@ class RouteService:
             )
             if integ is None:
                 raise ValidationError("integration not found", details={"integration_id": integration_id})
+            if monitor_id is not None:
+                self._check_monitor(s, ctx, monitor_id)
             r = NotificationRoute(
                 org_id=ctx.org_id, group_id=ctx.group_id, event=event, min_severity=min_severity,
                 integration_id=integration_id, enabled=enabled, created_by=ctx.user_id,
+                monitor_id=monitor_id, dimensions=dims, quiet_hours=quiet,
             )
             s.add(r)
             s.flush()
             audit.record(s, ctx, "route.create", entity_type="notification_route", entity_id=r.id,
-                         detail={"event": event, "integration_id": integration_id})
+                         detail={"event": event, "integration_id": integration_id,
+                                 "monitor_id": monitor_id, "dimensions": dims})
             return _route_dict(r)
 
-    def update(self, ctx: TenantContext, route_id: str, *, min_severity=None, enabled=None) -> dict:  # noqa: ANN001
+    def update(
+        self, ctx: TenantContext, route_id: str, *, min_severity=None, enabled=None,  # noqa: ANN001
+        monitor_id=_UNSET, dimensions=_UNSET, quiet_hours=_UNSET,
+    ) -> dict:
         ctx.require(Permission.MANAGE_GROUP)
         with self.store.session(ctx) as s:
             r = s.scalar(
@@ -216,8 +261,24 @@ class RouteService:
                 r.min_severity = min_severity
             if enabled is not None:
                 r.enabled = bool(enabled)
+            if monitor_id is not _UNSET:
+                if monitor_id is not None:
+                    self._check_monitor(s, ctx, monitor_id)
+                r.monitor_id = monitor_id
+            if dimensions is not _UNSET:
+                r.dimensions = _clean_dimensions(dimensions)
+            if quiet_hours is not _UNSET:
+                r.quiet_hours = _clean_quiet_hours(quiet_hours)
             audit.record(s, ctx, "route.update", entity_type="notification_route", entity_id=r.id)
             return _route_dict(r)
+
+    @staticmethod
+    def _check_monitor(s, ctx: TenantContext, monitor_id: str) -> None:  # noqa: ANN001
+        m = s.scalar(
+            select(Monitor).where(Monitor.id == monitor_id, Monitor.group_id == ctx.group_id)
+        )
+        if m is None:
+            raise ValidationError("monitor not found", details={"monitor_id": monitor_id})
 
     def delete(self, ctx: TenantContext, route_id: str) -> None:
         ctx.require(Permission.MANAGE_GROUP)
@@ -266,6 +327,9 @@ def _route_dict(r: NotificationRoute) -> dict:
         "min_severity": r.min_severity,
         "integration_id": r.integration_id,
         "enabled": r.enabled,
+        "monitor_id": r.monitor_id,
+        "dimensions": r.dimensions or [],
+        "quiet_hours": r.quiet_hours or {},
     }
 
 

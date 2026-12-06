@@ -573,7 +573,15 @@ class Integration(Base, TenantMixin, TimestampMixin):
 
 class NotificationRoute(Base, TenantMixin, TimestampMixin):
     """Routing rule: when `event` fires at >= `min_severity`, deliver via `integration_id`.
-    Per-tenant, so each group routes its own events to its own channels."""
+    Per-tenant, so each group routes its own events to its own channels.
+
+    Optional narrowing (all default to "match everything", so existing routes are unchanged):
+      - `monitor_id`  — only incidents from this monitor (null = any monitor in the group).
+      - `dimensions`  — only these pillars, e.g. ["freshness", "volume"] (empty = any dimension).
+      - `quiet_hours` — suppress delivery during a daily window, e.g.
+        {"start": "22:00", "end": "06:00", "tz": "America/New_York", "days": [0,1,2,3,4]}.
+        `days` are weekday ints (Mon=0); omit for every day. Suppressed sends are recorded as a
+        NotificationDelivery with status "suppressed" (never silently dropped)."""
 
     __tablename__ = "notification_route"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -581,6 +589,9 @@ class NotificationRoute(Base, TenantMixin, TimestampMixin):
     min_severity: Mapped[str] = mapped_column(String(20), default="warning")  # critical|warning|info
     integration_id: Mapped[str] = mapped_column(ForeignKey("integration.id"), index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    monitor_id: Mapped[str | None] = mapped_column(ForeignKey("monitor.id"), index=True, nullable=True)
+    dimensions: Mapped[list] = mapped_column(JSON, default=list)   # [] = all pillars
+    quiet_hours: Mapped[dict] = mapped_column(JSON, default=dict)  # {} = always on
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # provider-specific mapping (future)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
