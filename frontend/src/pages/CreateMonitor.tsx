@@ -474,7 +474,7 @@ export default function CreateMonitor() {
               <Field label="Connection">
                 <Combobox value={connectionId} onChange={setConnectionId} allowCustom={false}
                   placeholder={connections.length === 0 ? "No connections — add one first" : "Select a connection…"}
-                  options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }))} />
+                  options={connections.map((c) => ({ value: c.id, label: `${c.name} (${sourceTypeLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }))} />
               </Field>
             </div>
             <div className="grid grid-cols-2 gap-4">

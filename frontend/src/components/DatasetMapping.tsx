@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { Connection, MappingSuggestion } from "../types";
 import { Combobox, TablePicker } from "./Combobox";
 import { Modal } from "./ui";
+import { SourceIcon, sourceLabel } from "./SourceIcon";
 
 /** Sparkles "magic" icon — explicitly violet so it stays visible on light/white button states. */
 function SparkleIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
@@ -411,7 +412,7 @@ export function DatasetListPanel({
   }, [connId, schema]);
 
   const connName = (id: string) => connections.find((c) => c.id === id)?.name ?? id.slice(0, 6);
-  const connOpts = connections.map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }));
+  const connOpts = connections.map((c) => ({ value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }));
 
   const pickedHere = datasets.filter((d) => d.kind === "table" && d.connId === connId && d.schema === schema).map((d) => d.name);
   const setPickedHere = (names: string[]) => {

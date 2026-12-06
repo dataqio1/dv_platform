@@ -10,6 +10,7 @@ import type {
 import { Button, Card, EmptyState, Field, Spinner, TextInput } from "../components/ui";
 import { Combobox } from "../components/Combobox";
 import { Icon } from "../components/vex";
+import { SourceIcon, sourceLabel } from "../components/SourceIcon";
 
 // Sentinel for the "search everything" scope (no connection/schema filter sent to the API).
 const ALL = "__all__";
@@ -189,7 +190,7 @@ export default function FindColumn() {
   }
 
   const connOptions = [
-    ...connections.map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` })),
+    ...connections.map((c) => ({ value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> })),
     { value: ALL, label: "All connections (slower)" },
   ];
   const schemaOptions = [
