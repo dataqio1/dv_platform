@@ -12,6 +12,12 @@ export default function Integrations() {
   const [specs, setSpecs] = useState<IntegrationSpecs | null>(null);
   const [sys, setSys] = useState<SystemInfo | null>(null);
   const [channels, setChannels] = useState<Integration[]>([]);
+  const [jobSources, setJobSources] = useState<Integration[]>([]);
+  // add-job-source (Autosys) form
+  const [jsName, setJsName] = useState("");
+  const [jsUrl, setJsUrl] = useState("");
+  const [jsToken, setJsToken] = useState("");
+  const [jsBusy, setJsBusy] = useState(false);
   const [routes, setRoutes] = useState<NotificationRoute[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -36,10 +42,11 @@ export default function Integrations() {
   const [quietTz, setQuietTz] = useState("");
 
   const reload = useCallback(() => {
-    Promise.all([api.listIntegrations(), api.listRoutes()])
-      .then(([i, r]) => {
+    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source")])
+      .then(([i, r, j]) => {
         setChannels(i.data);
         setRoutes(r.data);
+        setJobSources(j.data);
       })
       .catch((e) => setErr((e as Error).message))
       .finally(() => setLoaded(true));
@@ -69,6 +76,24 @@ export default function Integrations() {
       setErr((e as Error).message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const addJobSource = async () => {
+    if (!jsName.trim() || !jsUrl.trim()) return;
+    setJsBusy(true);
+    setErr(null);
+    try {
+      await api.createIntegration({
+        provider: "autosys", name: jsName,
+        values: { base_url: jsUrl, api_token: jsToken },
+      });
+      setJsName(""); setJsUrl(""); setJsToken("");
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setJsBusy(false);
     }
   };
 
@@ -161,7 +186,7 @@ export default function Integrations() {
                 setValues({});
               }}
               allowCustom={false}
-              options={specs.providers.map((p) => ({ value: p.provider, label: p.label }))}
+              options={specs.providers.filter((p) => (p.category ?? "channel") === "channel").map((p) => ({ value: p.provider, label: p.label }))}
             />
           </Field>
           <Field label="Name">
@@ -233,6 +258,58 @@ export default function Integrations() {
           </table>
         </Card>
       )}
+
+      {/* Job sources (Autosys) — inbound ETL job status for freshness */}
+      <div>
+        <div className="mb-2 text-sm font-semibold text-navy">Job sources</div>
+        <Card className="space-y-3 p-4">
+          <p className="text-xs text-slate-500">
+            Connect Autosys once. We discover its boxes and run status; a monitor's freshness can then
+            read "fresh as of the box's last successful run" — no per-monitor URL or token.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr,1.4fr,1fr,auto] sm:items-end">
+            <Field label="Name">
+              <TextInput value={jsName} onChange={(e) => setJsName(e.target.value)} placeholder="prod-autosys" />
+            </Field>
+            <Field label="AE REST base URL">
+              <TextInput value={jsUrl} onChange={(e) => setJsUrl(e.target.value)} placeholder="https://autosys.example/ae" />
+            </Field>
+            <Field label="API token">
+              <input
+                type="password"
+                value={jsToken}
+                onChange={(e) => setJsToken(e.target.value)}
+                placeholder="stored encrypted"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+              />
+            </Field>
+            <Button onClick={addJobSource} disabled={jsBusy || !jsName.trim() || !jsUrl.trim()}>
+              Add source
+            </Button>
+          </div>
+          {jobSources.length === 0 ? (
+            <p className="text-xs text-slate-400">No job sources yet.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {jobSources.map((j) => (
+                <li key={j.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium text-navy">{j.name}</span>
+                    <span className="ml-2 text-xs text-slate-400">
+                      {String((j.config as Record<string, unknown>)?.base_url ?? "")}{j.has_secret ? " · token set" : " · no token"}
+                    </span>
+                    {testResult[j.id] && <span className="ml-2 text-xs text-slate-500">{testResult[j.id]}</span>}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3">
+                    <button onClick={() => test(j)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
+                    <button onClick={() => remove(j)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
 
       {/* Routing rules */}
       <div>

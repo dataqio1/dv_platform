@@ -659,7 +659,13 @@ export const api = {
 
   // admin — integrations (outbound channels + routing)
   integrationSpecs: () => call<IntegrationSpecs>("GET", "/integrations/provider-specs"),
-  listIntegrations: () => call<Integration[]>("GET", "/integrations"),
+  listIntegrations: (category?: string) =>
+    call<Integration[]>("GET", `/integrations${category ? `?category=${encodeURIComponent(category)}` : ""}`),
+  // Boxes an Autosys job source exposes (+ an auto-match suggestion for a table).
+  discoverBoxes: (id: string, tableRef?: string) =>
+    call<{ boxes: { name: string; status: string; last_end: string | null; depends_on: string[] }[]; suggested: string | null }>(
+      "GET", `/integrations/${seg(id)}/boxes${tableRef ? `?table_ref=${encodeURIComponent(tableRef)}` : ""}`,
+    ),
   createIntegration: (body: { provider: string; name: string; values: Record<string, unknown>; enabled?: boolean }) =>
     call<Integration>("POST", "/integrations", body),
   updateIntegration: (id: string, body: Record<string, unknown>) =>
