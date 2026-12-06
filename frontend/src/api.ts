@@ -662,6 +662,10 @@ export const api = {
   orgPolicy: (key: "auth" | "identity") => call<OrgSetting>("GET", `/org/${key}`),
   setOrgPolicy: (key: "auth" | "identity", value: Record<string, unknown>) =>
     call<OrgSetting>("PUT", `/org/${key}`, { value }),
+  // super-admin — team (group) management across the org
+  listTeams: () => call<{ id: string; name: string; description: string | null; created_at: string | null; members: number }[]>("GET", "/org/teams"),
+  createTeam: (name: string) => call<{ id: string; name: string }>("POST", "/org/teams", { name }),
+  renameTeam: (id: string, name: string) => call<{ id: string; name: string }>("PATCH", `/org/teams/${seg(id)}`, { name }),
   // admin — worker-pool compute limits (memory GB + vCPUs) + live pool usage
   getCompute: () =>
     call<{ value: { total_memory_gb?: number; max_vcpus?: number }; pool?: PoolStats }>("GET", "/settings/compute"),

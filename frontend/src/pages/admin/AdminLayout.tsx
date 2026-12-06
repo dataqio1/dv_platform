@@ -15,6 +15,7 @@ const SECTIONS = [
   { to: "compute", label: "Compute", perm: "manage_group" },
   { to: "integrations", label: "Integrations", perm: "manage_group" },
   { to: "organization", label: "Organization", perm: "manage_group" },
+  { to: "teams", label: "Teams", perm: "manage_org" },
   { to: "feedback", label: "Feedback", perm: "manage_group" },
   { to: "audit", label: "Audit Log", perm: "manage_group" },
   { to: "system", label: "System", perm: "manage_group" },

@@ -23,6 +23,7 @@ import AdminLayout from "./pages/admin/AdminLayout";
 import AdminMembers from "./pages/admin/Members";
 import AdminAccess from "./pages/admin/Access";
 import AdminOrganization from "./pages/admin/Organization";
+import AdminTeams from "./pages/admin/Teams";
 import AdminAudit from "./pages/admin/AuditLog";
 import AdminSystem from "./pages/admin/SystemInfo";
 import AdminIntegrations from "./pages/admin/Integrations";
@@ -100,6 +101,7 @@ export default function App() {
             <Route path="compute" element={<AdminCompute />} />
             <Route path="integrations" element={<AdminIntegrations />} />
             <Route path="organization" element={<AdminOrganization />} />
+            <Route path="teams" element={<AdminTeams />} />
             <Route path="feedback" element={<AdminFeedback />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="system" element={<AdminSystem />} />
