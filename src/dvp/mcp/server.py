@@ -14,9 +14,13 @@ from __future__ import annotations
 
 from dvp.abstractions.factory import Container
 from dvp.core.tenancy import TenantContext
+from dvp.observability.incidents import IncidentService
+from dvp.observability.observability_service import TableObservabilityService
+from dvp.observability.runner import MonitorRunner
 from dvp.observability.service import MonitorService
 from dvp.reporting.service import ReportService
 from dvp.services.connections import ConnectionService
+from dvp.services.integrations import IntegrationService
 from dvp.services.projects import ProjectService
 from dvp.services.tags import TagService
 from dvp.testing_engine.service import CompareService
@@ -38,6 +42,13 @@ TOOL_CATALOG: dict[str, str] = {
     "list_monitors": "List the group's monitors.",
     "get_monitor": "Get a monitor with its rules.",
     "create_monitor": "Create a monitor (requires WRITE).",
+    "list_table_health": "Health + pillar status (freshness/volume/schema/quality) per table in a monitor — answers 'which tables are unhealthy/stale?'.",
+    "explain_table": "Full pillar detail for one table: freshness headline/last-load, any upstream Autosys job failure, and open issues — answers 'why is <table> stale?'.",
+    "run_monitor": "Run a monitor now (profile its tables + evaluate rules). Requires WRITE.",
+    "list_incidents": "List data incidents, newest first (filter by status; active_only hides resolved) — answers 'what's broken right now?'.",
+    # Autosys / workload automation
+    "list_job_sources": "List the team's configured Autosys job sources.",
+    "list_autosys_boxes": "Discover the boxes an Autosys job source exposes (status + dependencies), optionally auto-matched to a table.",
     # data validation
     "list_compares": "List compare test cases with their latest summary.",
     "create_compare": "Create a compare test case (count|schema|data) — requires WRITE.",
@@ -120,6 +131,35 @@ class McpToolRouter:
         return MonitorService(self.container.metadata).create(
             self.ctx, connection_id=connection_id, name=name, scope=scope or {}
         )
+
+    def list_table_health(self, monitor_id: str) -> list[dict]:
+        return TableObservabilityService(self.container.metadata).list_tables(self.ctx, monitor_id)
+
+    def explain_table(self, monitor_id: str, table_ref: str) -> dict:
+        return TableObservabilityService(self.container.metadata).get_table_pillars(
+            self.ctx, monitor_id, table_ref
+        )
+
+    def run_monitor(self, monitor_id: str) -> dict:
+        return MonitorRunner(self.container.metadata, self.container.secrets).run_monitor(
+            self.ctx, monitor_id
+        )
+
+    def list_incidents(self, status: str | None = None, active_only: bool = True) -> list[dict]:
+        return IncidentService(self.container.metadata).list(
+            self.ctx, status=status, active_only=active_only
+        )
+
+    # ----- Autosys / workload automation -----
+    def list_job_sources(self) -> list[dict]:
+        return IntegrationService(
+            self.container.metadata, self.container.secrets, self.container.settings
+        ).list(self.ctx, category="job_source")
+
+    def list_autosys_boxes(self, job_source_id: str, table_ref: str | None = None) -> dict:
+        return IntegrationService(
+            self.container.metadata, self.container.secrets, self.container.settings
+        ).discover_boxes(self.ctx, job_source_id, table_ref)
 
     # ----- data validation -----
     def list_compares(self) -> list[dict]:
