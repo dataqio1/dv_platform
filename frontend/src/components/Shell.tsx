@@ -6,6 +6,7 @@ import { Icon } from "./vex";
 import { QueueBell } from "./QueueBell";
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { CopilotChat } from "./CopilotChat";
 
 const NAV = [
   { to: "/validation", label: "Data Validation", icon: "validation" as const, match: "/validation" },
@@ -114,6 +115,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <TopBar />
         <main className="mx-auto max-w-[1180px] px-8 py-7">{children}</main>
       </div>
+      <CopilotChat />
     </div>
   );
 }

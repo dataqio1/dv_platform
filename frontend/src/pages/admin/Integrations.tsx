@@ -18,6 +18,14 @@ export default function Integrations() {
   const [jsUrl, setJsUrl] = useState("");
   const [jsToken, setJsToken] = useState("");
   const [jsBusy, setJsBusy] = useState(false);
+  // add-copilot (LLM) form
+  const [copilots, setCopilots] = useState<Integration[]>([]);
+  const [cpProvider, setCpProvider] = useState("openai");
+  const [cpName, setCpName] = useState("");
+  const [cpKey, setCpKey] = useState("");
+  const [cpModel, setCpModel] = useState("");
+  const [cpUrl, setCpUrl] = useState("");
+  const [cpBusy, setCpBusy] = useState(false);
   const [routes, setRoutes] = useState<NotificationRoute[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -42,11 +50,12 @@ export default function Integrations() {
   const [quietTz, setQuietTz] = useState("");
 
   const reload = useCallback(() => {
-    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source")])
-      .then(([i, r, j]) => {
+    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source"), api.listIntegrations("copilot")])
+      .then(([i, r, j, c]) => {
         setChannels(i.data);
         setRoutes(r.data);
         setJobSources(j.data);
+        setCopilots(c.data);
       })
       .catch((e) => setErr((e as Error).message))
       .finally(() => setLoaded(true));
@@ -94,6 +103,24 @@ export default function Integrations() {
       setErr((e as Error).message);
     } finally {
       setJsBusy(false);
+    }
+  };
+
+  const addCopilot = async () => {
+    if (!cpName.trim() || !cpKey.trim()) return;
+    setCpBusy(true);
+    setErr(null);
+    try {
+      await api.createIntegration({
+        provider: cpProvider, name: cpName,
+        values: { api_key: cpKey, model: cpModel, ...(cpProvider === "openai" && cpUrl ? { base_url: cpUrl } : {}) },
+      });
+      setCpName(""); setCpKey(""); setCpModel(""); setCpUrl("");
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setCpBusy(false);
     }
   };
 
@@ -303,6 +330,70 @@ export default function Integrations() {
                   <span className="flex shrink-0 items-center gap-3">
                     <button onClick={() => test(j)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
                     <button onClick={() => remove(j)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      {/* Copilot (per-tenant LLM for the in-app chat) */}
+      <div>
+        <div className="mb-2 text-sm font-semibold text-navy">Copilot</div>
+        <Card className="space-y-3 p-4">
+          <p className="text-xs text-slate-500">
+            Connect your own LLM to power the in-app chat assistant. The API key is stored encrypted
+            and used only for your team. Without one, the built-in assistant is used.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[150px,1fr,1fr] sm:items-end">
+            <Field label="Provider">
+              <select
+                value={cpProvider}
+                onChange={(e) => setCpProvider(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+              >
+                <option value="openai">OpenAI / compatible</option>
+                <option value="anthropic">Anthropic (Claude)</option>
+              </select>
+            </Field>
+            <Field label="Name">
+              <TextInput value={cpName} onChange={(e) => setCpName(e.target.value)} placeholder="team-llm" />
+            </Field>
+            <Field label="Model">
+              <TextInput value={cpModel} onChange={(e) => setCpModel(e.target.value)}
+                placeholder={cpProvider === "anthropic" ? "claude-sonnet-4-6" : "gpt-4o"} />
+            </Field>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr,1fr,auto] sm:items-end">
+            <Field label="API key">
+              <input type="password" value={cpKey} onChange={(e) => setCpKey(e.target.value)}
+                placeholder="stored encrypted"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal" />
+            </Field>
+            {cpProvider === "openai" ? (
+              <Field label="Base URL (optional)">
+                <TextInput value={cpUrl} onChange={(e) => setCpUrl(e.target.value)} placeholder="Azure/compatible endpoint" />
+              </Field>
+            ) : <div />}
+            <Button onClick={addCopilot} disabled={cpBusy || !cpName.trim() || !cpKey.trim()}>Add copilot</Button>
+          </div>
+          {copilots.length === 0 ? (
+            <p className="text-xs text-slate-400">No copilot configured — the built-in assistant is in use.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {copilots.map((c) => (
+                <li key={c.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium text-navy">{c.name}</span>
+                    <span className="ml-2 text-xs text-slate-400">
+                      {c.provider}{(c.config as Record<string, unknown>)?.model ? ` · ${String((c.config as Record<string, unknown>).model)}` : ""}{c.has_secret ? " · key set" : " · no key"}
+                    </span>
+                    {testResult[c.id] && <span className="ml-2 text-xs text-slate-500">{testResult[c.id]}</span>}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3">
+                    <button onClick={() => test(c)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
+                    <button onClick={() => remove(c)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
                   </span>
                 </li>
               ))}

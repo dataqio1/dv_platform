@@ -615,6 +615,13 @@ export const api = {
   // Teams (tenants) the signed-in user may act within — feeds the workspace switcher.
   myGroups: () => call<TeamInfo[]>("GET", "/me/groups"),
 
+  // In-app copilot chat (per-tenant LLM or the built-in assistant).
+  copilotStatus: () => call<{ configured: boolean; provider: string; name: string }>("GET", "/copilot/status"),
+  copilotChat: (messages: { role: string; content: string }[]) =>
+    call<{ answer: string; steps: { tool: string; args: Record<string, unknown>; ok: boolean }[]; provider: string; configured: boolean }>(
+      "POST", "/copilot/chat", { messages },
+    ),
+
   // admin — members, system, audit
   systemInfo: () => call<SystemInfo>("GET", "/system/info"),
   sampleStore: () => call<SampleStore>("GET", "/settings/sample-store"),
