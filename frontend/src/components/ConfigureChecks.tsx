@@ -1,4 +1,5 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { api } from "../api";
 import { Card, Pill, Select, ThresholdBar } from "./vex";
 
 /* The "Configure checks" workbench (Figma 51:10138): a 2×2 pillar grid (Freshness, Volume,
@@ -18,6 +19,9 @@ export interface ChecksConfig {
     source: string;
     deadlineTime: string; // "HH:MM" UTC (deadline mode)
     graceMinutes: number;
+    job_source_id?: string; // Autosys job source (source="autosys")
+    box?: string;           // Autosys box (ETL pipeline) that loads the table
+    tasks?: string[];       // specific task (child job) names within the box
   };
   volume: { direction: "drop" | "spike" | "both"; warnPct: number; errorPct: number; baselineDays: number };
   schema: { added: Severity; removed: Severity; typeChanged: Severity; requireBaseline: boolean };
@@ -104,8 +108,15 @@ export function ConfigureChecks({
   onInferFreshness?: () => Promise<FreshnessSuggestion | null>;
 }) {
   const set = <K extends keyof ChecksConfig>(k: K, v: ChecksConfig[K]) => onChange({ ...value, [k]: v });
+  const setFresh = (patch: Partial<ChecksConfig["freshness"]>) => set("freshness", { ...value.freshness, ...patch });
   const [inferring, setInferring] = useState(false);
   const [inferMsg, setInferMsg] = useState<string | null>(null);
+  // Autosys job sources (configured once in Admin → Integrations) for the source picker.
+  const [jobSources, setJobSources] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => {
+    if (value.freshness.source !== "autosys") return;
+    api.listIntegrations("job_source").then((r) => setJobSources(r.data)).catch(() => undefined);
+  }, [value.freshness.source]);
 
   const infer = async () => {
     if (!onInferFreshness) return;
@@ -166,12 +177,47 @@ export function ConfigureChecks({
               <div>
                 <Lbl>Freshness source</Lbl>
                 <Select value={value.freshness.source}
-                  onChange={(e) => set("freshness", { ...value.freshness, source: e.target.value })}>
+                  onChange={(e) => setFresh({ source: e.target.value })}>
                   <option value="auto">Auto</option>
                   <option value="watermark">Watermark column (MAX of the load-time column)</option>
                   <option value="file_arrival">File arrival time</option>
+                  <option value="autosys">Autosys load job</option>
                 </Select>
               </div>
+              {value.freshness.source === "autosys" && (
+                <>
+                  <div>
+                    <Lbl>Autosys source</Lbl>
+                    <Select value={value.freshness.job_source_id ?? ""}
+                      onChange={(e) => setFresh({ job_source_id: e.target.value || undefined })}>
+                      <option value="">
+                        {jobSources.length ? "Select a source…" : "None — add one in Admin → Integrations"}
+                      </option>
+                      {jobSources.map((j) => <option key={j.id} value={j.id}>{j.name}</option>)}
+                    </Select>
+                  </div>
+                  <div>
+                    <Lbl>Box</Lbl>
+                    <input type="text" value={value.freshness.box ?? ""}
+                      placeholder="LOAD_ORDERS_BOX (blank = table name)"
+                      onChange={(e) => setFresh({ box: e.target.value || undefined })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal" />
+                  </div>
+                  <div className="col-span-2">
+                    <Lbl>Tasks (optional)</Lbl>
+                    <input type="text" value={(value.freshness.tasks ?? []).join(", ")}
+                      placeholder="EXTRACT_ORDERS, MERGE_ORDERS"
+                      onChange={(e) => {
+                        const t = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
+                        setFresh({ tasks: t.length ? t : undefined });
+                      }}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal" />
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Fresh as of the latest success among the box + these tasks; a failed one is surfaced.
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           }
         >
@@ -525,6 +571,10 @@ export function checksToAlertPolicy(c: ChecksConfig) {
       severe_after_hours: c.freshness.errorHours,
       deadline_time: c.freshness.mode === "deadline" ? c.freshness.deadlineTime : null,
       grace_minutes: c.freshness.graceMinutes,
+      // Autosys freshness (source="autosys"): the box/tasks that load the table.
+      ...(c.freshness.source === "autosys"
+        ? { job_source_id: c.freshness.job_source_id, box: c.freshness.box, tasks: c.freshness.tasks }
+        : {}),
     },
     quality: { warn_below: 80, severe_below: 60 },
     volume: { warn_pct: c.volume.warnPct, severe_pct: c.volume.errorPct },
@@ -657,6 +707,9 @@ export function alertPolicyToChecks(p: Record<string, unknown> | null | undefine
       source: (f.source as string) ?? "auto",
       deadlineTime: (f.deadline_time as string) || "06:00",
       graceMinutes: num(f.grace_minutes, 30),
+      job_source_id: (f.job_source_id as string) || undefined,
+      box: (f.box as string) || undefined,
+      tasks: Array.isArray(f.tasks) ? (f.tasks as string[]) : undefined,
     },
     volume: {
       direction: DEFAULT_CHECKS.volume.direction,
