@@ -164,6 +164,18 @@ def match_job(runs: list[JobRun], pattern: str) -> list[JobRun]:
     return [r for r in runs if r.job_name == pattern or fnmatch.fnmatch(r.job_name, pattern)]
 
 
+def match_any(runs: list[JobRun], patterns: list[str]) -> list[JobRun]:
+    """Union of runs matching any of `patterns` (a box and/or its task names), de-duplicated."""
+    seen: set[int] = set()
+    out: list[JobRun] = []
+    for p in patterns:
+        for r in match_job(runs, p):
+            if id(r) not in seen:
+                seen.add(id(r))
+                out.append(r)
+    return out
+
+
 def latest_run(runs: list[JobRun]) -> JobRun | None:
     return max(runs, key=_sort_key) if runs else None
 

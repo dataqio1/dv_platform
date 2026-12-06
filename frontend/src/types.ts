@@ -411,7 +411,9 @@ export interface AlertPolicy {
     cadence_hours: number;
     warn_after_hours: number;
     severe_after_hours: number;
-    job?: string; // Autosys box/job name or glob (source=autosys); blank = each table's own name
+    box?: string; // Autosys box (ETL pipeline) that loads this table
+    tasks?: string[]; // specific task (child job) names within the box to watch
+    job?: string; // back-compat single box/job name/glob; blank = each table's own name
     job_source_id?: string; // the team's Autosys job source (configured once in Integrations)
   };
   quality: { warn_below: number; severe_below: number };
