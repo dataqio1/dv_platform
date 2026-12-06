@@ -181,6 +181,8 @@ export interface AuditEntry {
   user_id: string | null;
   actor: string | null;
   actor_email: string | null;
+  group_id?: string | null;
+  team?: string | null; // populated in org-wide (super-admin) audit
 }
 
 export interface Member {

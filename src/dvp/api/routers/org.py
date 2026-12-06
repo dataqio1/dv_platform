@@ -7,11 +7,14 @@ channels) live elsewhere and are owned by each team's admin — not here.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, status
+from fastapi import APIRouter, Query, status
+from fastapi.responses import PlainTextResponse
+
 from pydantic import BaseModel
 
 from dvp.api.deps import ContainerDep, ContextDep
 from dvp.core.api_response import ApiResponse
+from dvp.services import audit
 from dvp.services.org_policy import OrgPolicyService
 from dvp.services.teams import TeamService
 
@@ -71,3 +74,33 @@ def create_team(body: TeamBody, ctx: ContextDep, container: ContainerDep) -> Api
 @router.patch("/teams/{group_id}")
 def rename_team(group_id: str, body: TeamBody, ctx: ContextDep, container: ContainerDep) -> ApiResponse[dict]:
     return ApiResponse.ok(_teams(container).rename(ctx, group_id, body.name))
+
+
+# ----------------------------- org-wide audit (super admin) -----------------------------
+@router.get("/audit")
+def org_audit(
+    ctx: ContextDep, container: ContainerDep,
+    entity_type: str | None = None, action: str | None = None, user_id: str | None = None,
+    group_id: str | None = Query(default=None, description="narrow to one team"),
+    since: str | None = None, until: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> ApiResponse[list[dict]]:
+    """Audit trail across every team in the organization (super admin); each entry tagged by team."""
+    return ApiResponse.ok(audit.list_entries_org(
+        container.metadata, ctx, entity_type=entity_type, action=action, user_id=user_id,
+        group_id=group_id, since=since, until=until, limit=limit,
+    ))
+
+
+@router.get("/audit/export", response_class=PlainTextResponse)
+def org_audit_export(
+    ctx: ContextDep, container: ContainerDep,
+    entity_type: str | None = None, action: str | None = None, user_id: str | None = None,
+    group_id: str | None = None, since: str | None = None, until: str | None = None,
+    limit: int = Query(default=10000, ge=1, le=50000),
+) -> PlainTextResponse:
+    csv_text = audit.export_csv_org(
+        container.metadata, ctx, entity_type=entity_type, action=action, user_id=user_id,
+        group_id=group_id, since=since, until=until, limit=limit,
+    )
+    return PlainTextResponse(csv_text, media_type="text/csv")

@@ -643,6 +643,15 @@ export const api = {
     const qs = auditQuery(opts).toString();
     return `${BASE}/audit/export${qs ? `?${qs}` : ""}`;
   },
+  // super-admin — org-wide audit across every team (each entry tagged by team)
+  orgAudit: (opts?: AuditQuery) => {
+    const qs = auditQuery(opts).toString();
+    return call<AuditEntry[]>("GET", `/org/audit${qs ? `?${qs}` : ""}`);
+  },
+  orgAuditExportUrl: (opts?: AuditQuery) => {
+    const qs = auditQuery(opts).toString();
+    return `${BASE}/org/audit/export${qs ? `?${qs}` : ""}`;
+  },
 
   // admin — people & access (RBAC matrix + service identities)
   roleMatrix: () => call<RoleMatrix>("GET", "/access/roles"),
