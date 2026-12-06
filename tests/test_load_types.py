@@ -128,3 +128,24 @@ def test_scd2_table_gets_backfilled_volume_history(client):
     hist = client.get(f"{API}/monitors/{raw}/tables/{_ref('RAW_CUSTOMERS')}/pillars/volume/history").json()["data"]
     pts = hist.get("points") if isinstance(hist, dict) else hist
     assert len(pts) > 1, hist  # SCD2 history is reconstructed per load day, not a single point
+
+
+def test_historical_snapshots_build_trends_for_incremental(client):
+    # An incremental/append table has a single point from one run; recording dated snapshots gives
+    # it a real Volume + Quality trend (the seed script does this for every non-SCD2 table).
+    raw, _ = _setup(client)
+    ref = _ref("RAW_TRANSACTIONS")
+    for d in range(10, 0, -1):
+        day = BASE - timedelta(days=d)
+        client.post(f"{API}/monitors/{raw}/tables/{ref}/snapshot", json={
+            "ts": day.replace(hour=6).isoformat(),
+            "row_count": 1000 + (10 - d) * 25,
+            "quality_score": 82.0 if d == 4 else 97.0,
+            "last_load_ts": day.replace(hour=5, minute=15).isoformat(),
+            "columns": [{"name": "AMOUNT", "null_rate": 0.15 if d == 4 else 0.01}],
+        })
+    vol = client.get(f"{API}/monitors/{raw}/tables/{ref}/pillars/volume/history").json()["data"]
+    qual = client.get(f"{API}/monitors/{raw}/tables/{ref}/pillars/quality/history").json()["data"]
+    vpts = vol.get("points") if isinstance(vol, dict) else vol
+    qpts = qual.get("points") if isinstance(qual, dict) else qual
+    assert len(vpts) > 5 and len(qpts) > 5, (len(vpts), len(qpts))

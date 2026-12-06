@@ -80,6 +80,15 @@ def main():
     _req("POST", f"/monitors/{m1}/rules", {"name": "orders volume floor", "type": "row_count",
          "table_ref": ref("STALE_ORDERS"), "severity": "critical", "config": {"min_rows": 1000}})
     _req("POST", f"/monitors/{m1}:run", None)
+    # A declining volume + quality trend so the incident is the tail of a visible slide, not a blip.
+    for d in range(30, 0, -1):
+        idx = 30 - d
+        day = T0 - timedelta(days=d)
+        _req("POST", f"/monitors/{m1}/tables/{ref('STALE_ORDERS')}/snapshot", {
+            "ts": day.replace(hour=6, minute=0, second=0, microsecond=0).isoformat(),
+            "row_count": max(1500 - idx * 50, 10), "quality_score": round(max(98 - idx * 0.6, 80), 1),
+            "last_load_ts": day.replace(hour=5, minute=15, second=0, microsecond=0).isoformat(),
+            "columns": [{"name": "AMOUNT", "null_rate": round(min(0.01 + idx * 0.004, 0.14), 3)}]})
 
     m2 = _req("POST", "/monitors", {"connection_id": cid, "name": "customers-curate", "layer": "curate",
               "scope": {"database": DB, "schema": SCHEMA, "tables": ["OVERLAP_CUSTOMERS"]}, "lookback_days": 30})["data"]["id"]

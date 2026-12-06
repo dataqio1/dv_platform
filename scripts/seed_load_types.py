@@ -84,6 +84,36 @@ def ref(t):
     return f"{DB}.{SCHEMA}.{t}"
 
 
+# Per-table trend shape: (base rows, growth/day, [dip day-indices]) + the column whose null-rate
+# we vary. SCD2 already gets a backfilled trend, so we only seed history for the other patterns.
+TREND = {
+    "RAW_ACCOUNTS": (50, 0, [12], "BALANCE"),            # truncate-load: stable size
+    "RAW_TRANSACTIONS": (240, 9, [20], "AMOUNT"),         # incremental: growing
+    "CURATE_ACCT_SUMMARY": (30, 0, [], "TOTAL_BALANCE"),
+    "CURATE_TXN_DAILY": (30, 1, [8], "DAILY_TOTAL"),
+}
+
+
+def backfill_history(table, mid):
+    """Record ~30 daily snapshots so Volume/Quality/Freshness/Distribution show a trend (a couple
+    of deliberate dips make the charts interesting), plus a steady ~05:15 daily load time."""
+    base, growth, dips, col = TREND[table]
+    for d in range(30, 0, -1):                 # 30 days ago → yesterday (today comes from the live run)
+        idx = 30 - d                            # 0 (oldest) → 29 (newest)
+        dip = idx in dips
+        rc = int(base + growth * idx + ((idx * 13) % 7 - 3))
+        q = 82.0 if dip else round(96 + (idx % 3) * 0.5, 1)
+        null_rate = 0.16 if dip else round(0.01 + (idx % 4) * 0.004, 3)
+        day = T0 - timedelta(days=d)
+        _req("POST", f"/monitors/{mid}/tables/{ref(table)}/snapshot", {
+            "ts": day.replace(hour=6, minute=0, second=0, microsecond=0).isoformat(),
+            "row_count": max(rc, 0),
+            "quality_score": q,
+            "last_load_ts": day.replace(hour=5, minute=15, second=0, microsecond=0).isoformat(),
+            "columns": [{"name": col, "null_rate": null_rate}],
+        })
+
+
 def main():
     cid = _req("POST", "/connections", {"source_type": "local", "name": "dw", "auth_method": "none",
                "coordinates": {"database": DB, "schema": SCHEMA, "tables": TABLES}})["data"]["id"]
@@ -106,9 +136,13 @@ def main():
                    "scope": {"database": DB, "schema": SCHEMA, "tables": tbls}, "lookback_days": 30})["data"]["id"]
         _req("POST", f"/monitors/{mid}:watermark", {"watermark_column": "LOAD_TS", "watermark_type": "timestamp"})
         _req("POST", f"/monitors/{mid}:run", None)
-        print(f"monitor '{name}' ({mid}) → {tbls}")
+        # 30 days of history so every load type shows a trend (SCD2 is already backfilled).
+        for t in tbls:
+            if t in TREND:
+                backfill_history(t, mid)
+        print(f"monitor '{name}' ({mid}) → {tbls}  (+30d history)")
 
-    print("done — open Data Observability to see all load types.")
+    print("done — open Data Observability to see all load types with trends.")
 
 
 if __name__ == "__main__":
