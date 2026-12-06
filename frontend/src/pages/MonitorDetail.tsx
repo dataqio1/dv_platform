@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
-import type { AlertPolicy, AuditEntry, ColumnStat, Health, HistoryPoint, Incident, Monitor, TableSummary } from "../types";
-import { DEFAULT_ALERT_POLICY } from "../types";
+import type { AuditEntry, ColumnStat, Health, HistoryPoint, Incident, Monitor, TableSummary } from "../types";
 import { Button, Card, EmptyState, Field, HealthBadge, honestyBadge, Spinner, TextInput } from "../components/ui";
 import { Tabs } from "../components/vex";
 import { appTz } from "../tz";
 import { TrendChart } from "../components/TrendChart";
-import { AlertPolicyFields } from "../components/AlertPolicyFields";
 import { Combobox } from "../components/Combobox";
 import { RulesPanel } from "../components/RulesPanel";
 import { SuggestedRules } from "../components/SuggestedRules";
 import { MetricsPanel } from "../components/MetricsPanel";
-import { SchedulePicker } from "../components/SchedulePicker";
 import { SortTh, useSort, type SortValue } from "../components/sortable";
 
 // Worst-first health rank so sorting a status column groups problems at the top (asc).
@@ -375,13 +372,7 @@ export default function MonitorDetail() {
   const [err, setErr] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
-  const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [scheduleCron, setScheduleCron] = useState<string | null>(null);
-  const [lookbackDays, setLookbackDays] = useState(30);
-  const [alertPolicy, setAlertPolicy] = useState<AlertPolicy>(DEFAULT_ALERT_POLICY);
   const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -406,7 +397,6 @@ export default function MonitorDetail() {
     setTables(null);
     setErr(null);
     setAudit(null);
-    setEditing(false);
     setRemoving(false);
     api.getMonitor(monitorId).then((r) => setMonitor(r.data)).catch((e) => setErr((e as Error).message));
     api.systemInfo().then((r) => setChecksOff(!r.data.scheduler.enabled)).catch(() => setChecksOff(false));
@@ -430,27 +420,6 @@ export default function MonitorDetail() {
       .then((r) => setVolumeHist(r.data.points)).catch(() => setVolumeHist([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables]);
-
-  async function saveDetails() {
-    setBusy(true);
-    setFormErr(null);
-    try {
-      const saved = await api.updateMonitor(monitorId, {
-        name: name.trim(),
-        description,
-        schedule_cron: scheduleCron ?? "",
-        lookback_days: lookbackDays,
-        alert_policy: alertPolicy,
-      });
-      setMonitor(saved.data);
-      setEditing(false);
-      loadAudit(monitorId);
-    } catch (e) {
-      setFormErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function removeMonitor() {
     setBusy(true);
@@ -577,13 +546,12 @@ export default function MonitorDetail() {
             </p>
             {checksOff && <p className="mt-1 max-w-3xl text-sm text-amber-800">{CHECKS_OFF}</p>}
           </div>
-          {!editing && !removing && (
+          {!removing && (
             <div className="flex shrink-0 gap-2">
               <Button
                 variant="ghost"
                 onClick={() => {
                   setFormErr(null);
-                  setEditing(false);
                   setRemoving(false);
                   setConfirmScan(true);
                 }}
@@ -629,70 +597,6 @@ export default function MonitorDetail() {
                 {busy ? "Scanning…" : "Scan these tables"}
               </Button>
               <Button variant="ghost" onClick={() => setConfirmScan(false)} disabled={busy}>
-                Cancel
-              </Button>
-            </div>
-          </Card>
-        )}
-        {editing && (
-          <Card className="mt-4 max-w-xl space-y-3 p-4">
-            <Field label="Name">
-              <TextInput value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-            </Field>
-            <Field label="Description" hint="What this monitor is for, and who relies on it.">
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                rows={3}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
-              />
-            </Field>
-            <Field label="Schedule" hint="When this monitor's checks run automatically (UTC).">
-              <SchedulePicker value={scheduleCron} onChange={setScheduleCron} />
-              {checksOff && scheduleCron && (
-                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  The background scheduler is off on this server, so this schedule is saved but
-                  won't run until it's enabled (Admin → System, or set
-                  <span className="font-mono"> DVP_SCHEDULER_ENABLED=true</span>). Use
-                  <span className="font-medium"> Check now</span> to run on demand.
-                </p>
-              )}
-            </Field>
-            <Field
-              label="Analysis window"
-              hint="How far back this monitor analyzes data for baselines, anomaly detection, and charts."
-            >
-              <select
-                value={lookbackDays}
-                onChange={(e) => setLookbackDays(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
-              >
-                <option value={7}>Last 7 days</option>
-                <option value={14}>Last 14 days</option>
-                <option value={30}>Last 30 days</option>
-                <option value={60}>Last 60 days</option>
-                <option value={90}>Last 90 days</option>
-                <option value={180}>Last 180 days</option>
-                <option value={365}>Last 365 days</option>
-              </select>
-            </Field>
-            <div className="border-t border-slate-100 pt-3">
-              <div className="mb-2 text-sm font-semibold text-navy">Alerts</div>
-              <p className="mb-3 text-xs text-slate-500">
-                Severe and warning thresholds — applied to every table and file in this monitor.
-              </p>
-              <AlertPolicyFields
-                value={alertPolicy}
-                onChange={setAlertPolicy}
-                isFile={alertPolicy.freshness.source === "file_arrival"}
-              />
-            </div>
-            {formErr && <p className="text-sm text-rose-600">{formErr}</p>}
-            <div className="flex gap-2">
-              <Button onClick={saveDetails} disabled={busy || !name.trim()}>
-                Save
-              </Button>
-              <Button variant="ghost" onClick={() => setEditing(false)} disabled={busy}>
                 Cancel
               </Button>
             </div>
