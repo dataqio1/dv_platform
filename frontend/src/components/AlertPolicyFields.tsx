@@ -52,8 +52,23 @@ export function AlertPolicyFields({
               <option value="auto">Automatic</option>
               <option value="watermark">Watermark column</option>
               <option value="file_arrival">File arrival time</option>
+              <option value="autosys">Autosys load job</option>
             </select>
           </Field>
+          {f.source === "autosys" && (
+            <Field
+              label="Autosys job"
+              hint="Fresh as of this job's last SUCCESSFUL run (name or glob, e.g. LOAD_ORDERS). A failed run explains a stale table."
+            >
+              <input
+                type="text"
+                value={f.job ?? ""}
+                placeholder="LOAD_ORDERS (defaults to the table name)"
+                onChange={(e) => setFresh({ job: e.target.value || undefined })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+              />
+            </Field>
+          )}
           <Field label="Expect new data every (hours)" hint="How often fresh data is expected.">
             <input
               type="number"

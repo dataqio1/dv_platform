@@ -402,6 +402,8 @@ function FreshnessControl({
       ? `${column ?? "batch control"} · batch control`
       : kind === "custom_sql"
       ? `${column ?? "control table"} · custom SQL`
+      : kind === "autosys"
+        ? `${column ?? "load job"} · Autosys`
       : kind === "explicit"
         ? `${column}`
         : kind === "auto_scd2"

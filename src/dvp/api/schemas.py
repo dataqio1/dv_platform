@@ -87,13 +87,20 @@ class FreshnessPolicy(BaseModel):
     `file_arrival` = newest file's last-modified time (S3/local files); `auto` =
     watermark when a column is set, else file arrival when the connector supports it."""
 
-    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival", "custom_sql"])
+    source: str = Field(default="auto", examples=["auto", "watermark", "file_arrival", "custom_sql", "autosys"])
     # Custom freshness: read the load time from a separate control/audit table. `sql` runs per table
     # with the object name substituted (<table_name> → base table, _VW trimmed); the returned row's
     # `end_column` is the last load, `begin_column` kept as context. Used when source=custom_sql.
     sql: str | None = Field(default=None, description="Monitor-level control-table freshness query")
     begin_column: str | None = Field(default=None, examples=["BATCH_START_TS"])
     end_column: str | None = Field(default=None, examples=["BATCH_END_TS"])
+    # Autosys freshness (source=autosys): the table is fresh as of the last SUCCESSFUL run of the
+    # job that loads it. `job` is the job name/glob (defaults to the table name). Runs come from the
+    # AE REST API (`base_url` + `token`) or an inline `runs` list (demo/tests — real data, no server).
+    job: str | None = Field(default=None, examples=["LOAD_ORDERS", "LOAD_*"])
+    base_url: str | None = Field(default=None, description="Autosys AE REST endpoint for job status")
+    token: str | None = Field(default=None, description="Bearer token for the AE REST API")
+    runs: list[dict] | None = Field(default=None, description="Inline job runs (demo/tests)")
     mode: str = Field(default="staleness", examples=["staleness", "deadline"])
     cadence_hours: float = Field(default=24, gt=0, description="How often new data is expected")
     warn_after_hours: float = Field(default=24, gt=0, description="Warn when data older than this")
