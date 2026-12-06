@@ -658,6 +658,10 @@ export const api = {
     call<OrgSetting>("GET", `/settings/${key}`),
   setOrgSettings: (key: "organization" | "auth" | "governance", value: Record<string, unknown>) =>
     call<OrgSetting>("PUT", `/settings/${key}`, { value }),
+  // super-admin — ENTERPRISE-WIDE policy (applies to every team; writes require org admin)
+  orgPolicy: (key: "auth" | "identity") => call<OrgSetting>("GET", `/org/${key}`),
+  setOrgPolicy: (key: "auth" | "identity", value: Record<string, unknown>) =>
+    call<OrgSetting>("PUT", `/org/${key}`, { value }),
   // admin — worker-pool compute limits (memory GB + vCPUs) + live pool usage
   getCompute: () =>
     call<{ value: { total_memory_gb?: number; max_vcpus?: number }; pool?: PoolStats }>("GET", "/settings/compute"),

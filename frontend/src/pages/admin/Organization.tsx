@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api";
+import { usePrefs } from "../../prefs";
 import { Button, Card, Field, Spinner, TextInput } from "../../components/ui";
 
 type SettingsKey = "organization" | "auth" | "governance";
 type FieldSpec = { key: string; label: string; input: "text" | "number" | "bool"; hint?: string };
+// `scope: "org"` = enterprise-wide policy (super admin, /org/*); default is per-team (/settings/*).
+type Section = { key: SettingsKey; title: string; blurb: string; fields: FieldSpec[]; scope?: "org" };
 
 // The backend stores each section as a free-form JSON blob; the UI owns the shape. These are
-// the fields the Organization-settings screen (Figma) edits. Unknown keys already stored are
+// the fields the Organization-settings screen edits. Unknown keys already stored are
 // preserved on save (we merge, not replace).
-const SECTIONS: { key: SettingsKey; title: string; blurb: string; fields: FieldSpec[] }[] = [
+const SECTIONS: Section[] = [
   {
     key: "organization",
     title: "Organization identity",
@@ -21,12 +24,18 @@ const SECTIONS: { key: SettingsKey; title: string; blurb: string; fields: FieldS
   },
   {
     key: "auth",
-    title: "Authentication & session",
-    blurb: "Sign-in and session policy.",
+    scope: "org",
+    title: "User authentication (enterprise-wide)",
+    blurb: "Set once by the organization admin; applies to every team's sign-in.",
     fields: [
+      { key: "mode", label: "Sign-in mode", input: "text", hint: "sso | password | ldap" },
       { key: "sso_required", label: "Require SSO", input: "bool" },
       { key: "mfa_required", label: "Require MFA", input: "bool" },
       { key: "session_ttl_minutes", label: "Session timeout (minutes)", input: "number" },
+      { key: "sso_provider", label: "SSO provider", input: "text", hint: "azure | okta | google | oidc" },
+      { key: "sso_tenant_id", label: "Tenant ID", input: "text" },
+      { key: "sso_client_id", label: "Client ID", input: "text" },
+      { key: "sso_redirect_url", label: "Redirect URL", input: "text" },
     ],
   },
   {
@@ -42,18 +51,21 @@ const SECTIONS: { key: SettingsKey; title: string; blurb: string; fields: FieldS
   },
 ];
 
-function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
+function SettingsSection({ spec }: { spec: Section }) {
+  const { can } = usePrefs();
   const [value, setValue] = useState<Record<string, unknown> | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const isOrg = spec.scope === "org";
+  // Enterprise-wide policy is read-only unless you're the org (super) admin.
+  const canEdit = !isOrg || can("manage_org");
+
   useEffect(() => {
-    api
-      .orgSettings(spec.key)
-      .then((r) => setValue(r.data.value ?? {}))
-      .catch((e) => setErr((e as Error).message));
-  }, [spec.key]);
+    const load = isOrg ? api.orgPolicy(spec.key as "auth") : api.orgSettings(spec.key);
+    load.then((r) => setValue(r.data.value ?? {})).catch((e) => setErr((e as Error).message));
+  }, [spec.key, isOrg]);
 
   const set = (k: string, v: unknown) => {
     setSaved(false);
@@ -65,7 +77,7 @@ function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
     setBusy(true);
     setErr(null);
     try {
-      const r = await api.setOrgSettings(spec.key, value);
+      const r = isOrg ? await api.setOrgPolicy(spec.key as "auth", value) : await api.setOrgSettings(spec.key, value);
       setValue(r.data.value ?? {});
       setSaved(true);
     } catch (e) {
@@ -78,7 +90,14 @@ function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
   return (
     <Card className="p-5">
       <div className="mb-3">
-        <h3 className="text-sm font-semibold text-navy">{spec.title}</h3>
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-navy">
+          {spec.title}
+          {isOrg && (
+            <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700 ring-1 ring-violet-200">
+              Enterprise-wide · super admin
+            </span>
+          )}
+        </h3>
         <p className="text-xs text-slate-500">{spec.blurb}</p>
       </div>
       {value === null ? (
@@ -93,8 +112,9 @@ function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
                   <input
                     type="checkbox"
                     checked={Boolean(current)}
+                    disabled={!canEdit}
                     onChange={(e) => set(f.key, e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-teal focus:ring-teal/30"
+                    className="h-4 w-4 rounded border-slate-300 text-teal focus:ring-teal/30 disabled:opacity-50"
                   />
                   {f.label}
                 </label>
@@ -104,6 +124,7 @@ function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
               <Field key={f.key} label={f.label} hint={f.hint}>
                 <TextInput
                   type={f.input === "number" ? "number" : "text"}
+                  disabled={!canEdit}
                   value={current === undefined || current === null ? "" : String(current)}
                   onChange={(e) =>
                     set(f.key, f.input === "number" ? (e.target.value === "" ? null : Number(e.target.value)) : e.target.value)
@@ -113,9 +134,14 @@ function SettingsSection({ spec }: { spec: (typeof SECTIONS)[number] }) {
             );
           })}
           <div className="flex items-center gap-3 pt-1">
-            <Button onClick={save} disabled={busy}>
-              Save
-            </Button>
+            {canEdit && (
+              <Button onClick={save} disabled={busy}>
+                Save
+              </Button>
+            )}
+            {!canEdit && (
+              <span className="text-xs text-slate-400">Only the organization admin can change this.</span>
+            )}
             {saved && <span className="text-xs text-emerald-600">Saved.</span>}
             {err && <span className="text-xs text-rose-600">{err}</span>}
           </div>

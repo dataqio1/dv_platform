@@ -215,6 +215,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         me,
         members,
         metadata_conventions,
+        org,
         metrics,
         monitors,
         observability,
@@ -230,6 +231,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lineage.router, prefix=API_PREFIX)
     app.include_router(audit.router, prefix=API_PREFIX)
     app.include_router(me.router, prefix=API_PREFIX)
+    app.include_router(org.router, prefix=API_PREFIX)
     app.include_router(members.router, prefix=API_PREFIX)
     app.include_router(access.router, prefix=API_PREFIX)
     app.include_router(system.router, prefix=API_PREFIX)

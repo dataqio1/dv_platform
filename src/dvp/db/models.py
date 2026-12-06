@@ -686,6 +686,21 @@ class OrgSetting(Base, TenantMixin, TimestampMixin):
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
+class OrgPolicy(Base, TimestampMixin):
+    """Enterprise-wide policy set by the ORG (super) admin — applies to every team in the org.
+    Keyed by (org_id, key), so it's set once for the whole organization, unlike the per-team
+    OrgSetting. Used for org-wide user authentication (SSO/MFA/session) and org identity. Writes
+    require MANAGE_ORG. Secrets are never stored here (only secret_ref pointers)."""
+
+    __tablename__ = "org_policy"
+    __table_args__ = (UniqueConstraint("org_id", "key", name="uq_org_policy_org_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    key: Mapped[str] = mapped_column(String(64), index=True)  # auth | identity
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
 class ServiceAccount(Base, TenantMixin, TimestampMixin):
     """A non-human identity (service account) with an API key. We store only the key's prefix
     (for display) and a salted hash — never the secret itself. The plaintext key is returned
