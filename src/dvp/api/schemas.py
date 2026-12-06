@@ -98,6 +98,9 @@ class FreshnessPolicy(BaseModel):
     # job that loads it. `job` is the job name/glob (defaults to the table name). Runs come from the
     # AE REST API (`base_url` + `token`) or an inline `runs` list (demo/tests — real data, no server).
     job: str | None = Field(default=None, examples=["LOAD_ORDERS", "LOAD_*"])
+    # Preferred: reference a per-team Autosys job source configured once in Integrations (URL + token
+    # in the SecretStore). base_url/token below are the inline fallback; runs is for demo/tests.
+    job_source_id: str | None = Field(default=None, description="Autosys job source (integration) id")
     base_url: str | None = Field(default=None, description="Autosys AE REST endpoint for job status")
     token: str | None = Field(default=None, description="Bearer token for the AE REST API")
     runs: list[dict] | None = Field(default=None, description="Inline job runs (demo/tests)")

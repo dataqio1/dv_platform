@@ -69,8 +69,20 @@ def delete_route(route_id: str, ctx: ContextDep, container: ContainerDep) -> Res
 
 # --- integrations ---
 @router.get("")
-def list_integrations(ctx: ContextDep, container: ContainerDep) -> ApiResponse[list[dict]]:
-    return ApiResponse.ok(_isvc(container).list(ctx))
+def list_integrations(
+    ctx: ContextDep, container: ContainerDep,
+    category: str | None = Query(default=None, description="channel | job_source"),
+) -> ApiResponse[list[dict]]:
+    return ApiResponse.ok(_isvc(container).list(ctx, category=category))
+
+
+@router.get("/{integration_id}/boxes")
+def discover_boxes(
+    integration_id: str, ctx: ContextDep, container: ContainerDep,
+    table_ref: str | None = Query(default=None, description="auto-match a box to this table"),
+) -> ApiResponse[dict]:
+    """Discover the boxes an Autosys job source exposes (for the freshness box picker)."""
+    return ApiResponse.ok(_isvc(container).discover_boxes(ctx, integration_id, table_ref))
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

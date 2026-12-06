@@ -62,14 +62,13 @@ class IntegrationService:
         self.notifier = notifier
 
     # ----------------------------- read -----------------------------
-    def list(self, ctx: TenantContext) -> list[dict]:
+    def list(self, ctx: TenantContext, category: str | None = None) -> list[dict]:
         ctx.require(Permission.MANAGE_GROUP)
         with self.store.session(ctx) as s:
-            rows = s.scalars(
-                select(Integration)
-                .where(Integration.group_id == ctx.group_id)
-                .order_by(Integration.name)
-            ).all()
+            q = select(Integration).where(Integration.group_id == ctx.group_id)
+            if category is not None:
+                q = q.where(Integration.category == category)
+            rows = s.scalars(q.order_by(Integration.name)).all()
             return [_dict(r) for r in rows]
 
     def deliveries(self, ctx: TenantContext, integration_id: str, limit: int = 20) -> list[dict]:
@@ -98,7 +97,7 @@ class IntegrationService:
         config, secret = _split(provider, values or {})
         with self.store.session(ctx) as s:
             integ = Integration(
-                org_id=ctx.org_id, group_id=ctx.group_id, category="channel",
+                org_id=ctx.org_id, group_id=ctx.group_id, category=specs.provider_category(provider),
                 provider=provider, name=name.strip(), enabled=enabled, config=config,
                 status="active" if secret or config else "unconfigured", created_by=ctx.user_id,
             )
@@ -164,14 +163,18 @@ class IntegrationService:
             secret = self.secrets.get(ctx, integ.secret_ref) if integ.secret_ref else None
             local = bool(self.settings.is_local) if self.settings else True
             try:
-                provider = build_channel_provider(
-                    integ.provider, integ.config, secret, local=local, notifier=self.notifier
-                )
-                res = provider.send(
-                    "DV Platform test notification",
-                    f"This is a test from the '{integ.name}' {integ.provider} integration.",
-                )
-                ok, detail = res.ok, res.detail
+                if integ.category == "job_source":
+                    # Inbound source: "test" = reach it and report what we discovered.
+                    ok, detail = _test_job_source(integ.provider, integ.config, secret)
+                else:
+                    provider = build_channel_provider(
+                        integ.provider, integ.config, secret, local=local, notifier=self.notifier
+                    )
+                    res = provider.send(
+                        "DV Platform test notification",
+                        f"This is a test from the '{integ.name}' {integ.provider} integration.",
+                    )
+                    ok, detail = res.ok, res.detail
             except Exception as exc:  # noqa: BLE001
                 ok, detail = False, f"provider error: {exc}"
             s.add(NotificationDelivery(
@@ -185,6 +188,29 @@ class IntegrationService:
             audit.record(s, ctx, "integration.test", entity_type="integration", entity_id=integ.id,
                          detail={"ok": ok, "detail": detail})
             return {"ok": ok, "detail": detail}
+
+    def discover_boxes(self, ctx: TenantContext, integration_id: str, table_ref: str | None = None) -> dict:
+        """Boxes a job source exposes (name, latest status, dependencies), with an optional
+        auto-match suggestion for `table_ref` so the monitor editor can pre-fill the box. READ so
+        editors building monitors can use it, not just admins."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            integ = s.scalar(
+                select(Integration).where(
+                    Integration.id == integration_id, Integration.group_id == ctx.group_id
+                )
+            )
+            if integ is None or integ.category != "job_source":
+                raise NotFoundError("job source not found", details={"id": integration_id})
+            secret = self.secrets.get(ctx, integ.secret_ref) if (integ.secret_ref and self.secrets) else None
+        from dvp.jobs import autosys
+
+        boxes = autosys.list_boxes(integ.config or {}, secret)
+        names = [b.name for b in boxes]
+        return {
+            "boxes": [b.as_dict() for b in boxes],
+            "suggested": autosys.suggest_box(names, table_ref) if table_ref else None,
+        }
 
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
         integ = s.scalar(
@@ -292,6 +318,15 @@ class RouteService:
                 raise NotFoundError("route not found", details={"id": route_id})
             audit.record(s, ctx, "route.delete", entity_type="notification_route", entity_id=route_id)
             s.delete(r)
+
+
+def _test_job_source(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:
+    """Connectivity check for an inbound job source (Autosys, …)."""
+    if provider == "autosys":
+        from dvp.jobs import autosys
+
+        return autosys.test_connection(config or {}, secret)
+    return False, f"unknown job source provider: {provider}"
 
 
 def _split(provider: str, values: dict) -> tuple[dict, dict]:

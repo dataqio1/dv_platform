@@ -104,6 +104,16 @@ PROVIDER_SPECS: list[dict] = [
             {"key": "routing_key", "label": "Integration key", "input": "password", "secret": True},
         ],
     },
+    # Inbound signal sources (not outbound channels): workload-automation job status.
+    {
+        "provider": "autosys",
+        "category": "job_source",
+        "label": "Autosys (Workload Automation)",
+        "fields": [
+            {"key": "base_url", "label": "AE REST base URL", "input": "text", "secret": False},
+            {"key": "api_token", "label": "API token", "input": "password", "secret": True},
+        ],
+    },
 ]
 
 _BY_PROVIDER = {p["provider"]: p for p in PROVIDER_SPECS}
@@ -111,6 +121,12 @@ _BY_PROVIDER = {p["provider"]: p for p in PROVIDER_SPECS}
 
 def known_provider(provider: str) -> bool:
     return provider in _BY_PROVIDER
+
+
+def provider_category(provider: str) -> str:
+    """The category a provider belongs to ('channel' | 'job_source'); defaults to 'channel'."""
+    spec = _BY_PROVIDER.get(provider)
+    return (spec or {}).get("category", "channel")
 
 
 def secret_field_keys(provider: str) -> set[str]:
