@@ -85,6 +85,12 @@ def discover_boxes(
     return ApiResponse.ok(_isvc(container).discover_boxes(ctx, integration_id, table_ref))
 
 
+@router.get("/{integration_id}/dashboards")
+def discover_dashboards(integration_id: str, ctx: ContextDep, container: ContainerDep) -> ApiResponse[dict]:
+    """Discover the dashboards a Tableau BI source exposes + their extract-refresh status."""
+    return ApiResponse.ok(_isvc(container).discover_dashboards(ctx, integration_id))
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_integration(
     body: IntegrationCreate, ctx: ContextDep, container: ContainerDep

@@ -114,6 +114,17 @@ PROVIDER_SPECS: list[dict] = [
             {"key": "api_token", "label": "API token", "input": "password", "secret": True},
         ],
     },
+    # BI sources: dashboard/extract refresh status from a BI tool.
+    {
+        "provider": "tableau",
+        "category": "bi_source",
+        "label": "Tableau",
+        "fields": [
+            {"key": "server_url", "label": "Tableau REST base URL", "input": "text", "secret": False},
+            {"key": "site", "label": "Site (content URL)", "input": "text", "secret": False},
+            {"key": "token", "label": "Personal access token", "input": "password", "secret": True},
+        ],
+    },
     # Copilot: the per-tenant LLM that powers the in-app chat assistant.
     {
         "provider": "openai",

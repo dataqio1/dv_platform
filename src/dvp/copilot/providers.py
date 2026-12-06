@@ -141,7 +141,8 @@ def _to_anthropic_msg(m: dict) -> dict:
 # Keyword → a no-argument tool, so the built-in assistant can actually answer common questions
 # without an LLM. Ordered: first match wins.
 _LOCAL_INTENTS = [
-    (("incident", "broken", "failing", "alert"), "list_incidents"),
+    (("incident", "broken", "alert"), "list_incidents"),
+    (("tableau", "dashboard", "bi"), "list_bi_sources"),
     (("job source", "autosys", "box"), "list_job_sources"),
     (("monitor",), "list_monitors"),
     (("connection", "source"), "list_connections"),

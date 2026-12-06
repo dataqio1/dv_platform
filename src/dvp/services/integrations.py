@@ -163,9 +163,9 @@ class IntegrationService:
             secret = self.secrets.get(ctx, integ.secret_ref) if integ.secret_ref else None
             local = bool(self.settings.is_local) if self.settings else True
             try:
-                if integ.category == "job_source":
+                if integ.category in ("job_source", "bi_source"):
                     # Inbound source: "test" = reach it and report what we discovered.
-                    ok, detail = _test_job_source(integ.provider, integ.config, secret)
+                    ok, detail = _test_source(integ.provider, integ.config, secret)
                 elif integ.category == "copilot":
                     ok, detail = _test_copilot(integ.provider, integ.config, secret)
                 else:
@@ -212,6 +212,27 @@ class IntegrationService:
         return {
             "boxes": [b.as_dict() for b in boxes],
             "suggested": autosys.suggest_box(names, table_ref) if table_ref else None,
+        }
+
+    def discover_dashboards(self, ctx: TenantContext, integration_id: str) -> dict:
+        """Dashboards a Tableau BI source exposes (name, workbook, latest extract-refresh status),
+        with the failed ones flagged. READ so anyone building observability can see them."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            integ = s.scalar(
+                select(Integration).where(
+                    Integration.id == integration_id, Integration.group_id == ctx.group_id
+                )
+            )
+            if integ is None or integ.category != "bi_source":
+                raise NotFoundError("BI source not found", details={"id": integration_id})
+            secret = self.secrets.get(ctx, integ.secret_ref) if (integ.secret_ref and self.secrets) else None
+        from dvp.bi import tableau
+
+        dashboards = tableau.list_dashboards(integ.config or {}, secret)
+        return {
+            "dashboards": [d.as_dict() for d in dashboards],
+            "failed": [d.name for d in tableau.stale_or_failed(dashboards)],
         }
 
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
@@ -322,13 +343,17 @@ class RouteService:
             s.delete(r)
 
 
-def _test_job_source(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:
-    """Connectivity check for an inbound job source (Autosys, …)."""
+def _test_source(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:
+    """Connectivity check for an inbound signal source (Autosys job source, Tableau BI source)."""
     if provider == "autosys":
         from dvp.jobs import autosys
 
         return autosys.test_connection(config or {}, secret)
-    return False, f"unknown job source provider: {provider}"
+    if provider == "tableau":
+        from dvp.bi import tableau
+
+        return tableau.test_connection(config or {}, secret)
+    return False, f"unknown source provider: {provider}"
 
 
 def _test_copilot(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:

@@ -17,7 +17,8 @@ from dvp.mcp.server import TOOL_CATALOG, McpToolRouter
 COPILOT_TOOLS = [
     "whoami", "list_connections", "list_projects", "list_monitors", "get_monitor",
     "list_table_health", "explain_table", "list_incidents", "list_job_sources",
-    "list_autosys_boxes", "list_compares", "get_compare_result", "list_reports", "run_monitor",
+    "list_autosys_boxes", "list_bi_sources", "list_tableau_dashboards",
+    "list_compares", "get_compare_result", "list_reports", "run_monitor",
 ]
 
 SYSTEM_PROMPT = (

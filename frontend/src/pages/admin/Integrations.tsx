@@ -18,6 +18,13 @@ export default function Integrations() {
   const [jsUrl, setJsUrl] = useState("");
   const [jsToken, setJsToken] = useState("");
   const [jsBusy, setJsBusy] = useState(false);
+  // add-BI-source (Tableau) form
+  const [biSources, setBiSources] = useState<Integration[]>([]);
+  const [tbName, setTbName] = useState("");
+  const [tbUrl, setTbUrl] = useState("");
+  const [tbSite, setTbSite] = useState("");
+  const [tbToken, setTbToken] = useState("");
+  const [tbBusy, setTbBusy] = useState(false);
   // add-copilot (LLM) form
   const [copilots, setCopilots] = useState<Integration[]>([]);
   const [cpProvider, setCpProvider] = useState("openai");
@@ -50,12 +57,13 @@ export default function Integrations() {
   const [quietTz, setQuietTz] = useState("");
 
   const reload = useCallback(() => {
-    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source"), api.listIntegrations("copilot")])
-      .then(([i, r, j, c]) => {
+    Promise.all([api.listIntegrations("channel"), api.listRoutes(), api.listIntegrations("job_source"), api.listIntegrations("copilot"), api.listIntegrations("bi_source")])
+      .then(([i, r, j, c, b]) => {
         setChannels(i.data);
         setRoutes(r.data);
         setJobSources(j.data);
         setCopilots(c.data);
+        setBiSources(b.data);
       })
       .catch((e) => setErr((e as Error).message))
       .finally(() => setLoaded(true));
@@ -103,6 +111,24 @@ export default function Integrations() {
       setErr((e as Error).message);
     } finally {
       setJsBusy(false);
+    }
+  };
+
+  const addBiSource = async () => {
+    if (!tbName.trim() || !tbUrl.trim()) return;
+    setTbBusy(true);
+    setErr(null);
+    try {
+      await api.createIntegration({
+        provider: "tableau", name: tbName,
+        values: { server_url: tbUrl, site: tbSite, token: tbToken },
+      });
+      setTbName(""); setTbUrl(""); setTbSite(""); setTbToken("");
+      reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setTbBusy(false);
     }
   };
 
@@ -330,6 +356,55 @@ export default function Integrations() {
                   <span className="flex shrink-0 items-center gap-3">
                     <button onClick={() => test(j)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
                     <button onClick={() => remove(j)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      {/* BI sources (Tableau) — dashboard/extract refresh status */}
+      <div>
+        <div className="mb-2 text-sm font-semibold text-navy">BI dashboards</div>
+        <Card className="space-y-3 p-4">
+          <p className="text-xs text-slate-500">
+            Connect Tableau to see which dashboards are stale or failed to refresh — so a bad extract
+            (usually downstream of a data-load problem) surfaces here and in the copilot.
+          </p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr,1.2fr,0.8fr,0.8fr,auto] sm:items-end">
+            <Field label="Name">
+              <TextInput value={tbName} onChange={(e) => setTbName(e.target.value)} placeholder="prod-tableau" />
+            </Field>
+            <Field label="REST base URL">
+              <TextInput value={tbUrl} onChange={(e) => setTbUrl(e.target.value)} placeholder="https://tableau.example/api" />
+            </Field>
+            <Field label="Site">
+              <TextInput value={tbSite} onChange={(e) => setTbSite(e.target.value)} placeholder="default" />
+            </Field>
+            <Field label="Access token">
+              <input type="password" value={tbToken} onChange={(e) => setTbToken(e.target.value)}
+                placeholder="stored encrypted"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal" />
+            </Field>
+            <Button onClick={addBiSource} disabled={tbBusy || !tbName.trim() || !tbUrl.trim()}>Add source</Button>
+          </div>
+          {biSources.length === 0 ? (
+            <p className="text-xs text-slate-400">No BI sources yet.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {biSources.map((b) => (
+                <li key={b.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span className="min-w-0">
+                    <span className="font-medium text-navy">{b.name}</span>
+                    <span className="ml-2 text-xs text-slate-400">
+                      {String((b.config as Record<string, unknown>)?.server_url ?? "")}{b.has_secret ? " · token set" : " · no token"}
+                    </span>
+                    {testResult[b.id] && <span className="ml-2 text-xs text-slate-500">{testResult[b.id]}</span>}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-3">
+                    <button onClick={() => test(b)} className="text-xs font-medium text-teal-700 hover:underline">Test</button>
+                    <button onClick={() => remove(b)} className="text-xs text-slate-400 hover:text-rose-600">Delete</button>
                   </span>
                 </li>
               ))}

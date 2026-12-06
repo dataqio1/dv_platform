@@ -49,6 +49,9 @@ TOOL_CATALOG: dict[str, str] = {
     # Autosys / workload automation
     "list_job_sources": "List the team's configured Autosys job sources.",
     "list_autosys_boxes": "Discover the boxes an Autosys job source exposes (status + dependencies), optionally auto-matched to a table.",
+    # Tableau / BI
+    "list_bi_sources": "List the team's configured BI sources (Tableau).",
+    "list_tableau_dashboards": "Discover a Tableau source's dashboards + extract-refresh status (failed ones flagged) — answers 'which dashboards are stale/failing?'.",
     # data validation
     "list_compares": "List compare test cases with their latest summary.",
     "create_compare": "Create a compare test case (count|schema|data) — requires WRITE.",
@@ -160,6 +163,16 @@ class McpToolRouter:
         return IntegrationService(
             self.container.metadata, self.container.secrets, self.container.settings
         ).discover_boxes(self.ctx, job_source_id, table_ref)
+
+    def list_bi_sources(self) -> list[dict]:
+        return IntegrationService(
+            self.container.metadata, self.container.secrets, self.container.settings
+        ).list(self.ctx, category="bi_source")
+
+    def list_tableau_dashboards(self, bi_source_id: str) -> dict:
+        return IntegrationService(
+            self.container.metadata, self.container.secrets, self.container.settings
+        ).discover_dashboards(self.ctx, bi_source_id)
 
     # ----- data validation -----
     def list_compares(self) -> list[dict]:
