@@ -171,3 +171,125 @@ def latest_run(runs: list[JobRun]) -> JobRun | None:
 def latest_success(runs: list[JobRun]) -> JobRun | None:
     done = [r for r in runs if r.status == SUCCESS and (r.end or r.start)]
     return max(done, key=_sort_key) if done else None
+
+
+# ------------------------------- discovery (boxes) -------------------------------
+@dataclass
+class Box:
+    """An Autosys box (the ETL-pipeline unit) with its latest run and declared dependencies."""
+
+    name: str
+    status: str = UNKNOWN  # normalized status of the latest run
+    last_start: str | None = None
+    last_end: str | None = None
+    depends_on: list[str] = None  # type: ignore[assignment]  # upstream box names (from `condition`)
+
+    def __post_init__(self) -> None:
+        if self.depends_on is None:
+            self.depends_on = []
+
+    def as_dict(self) -> dict:
+        return {
+            "name": self.name, "status": self.status,
+            "last_start": self.last_start, "last_end": self.last_end,
+            "depends_on": list(self.depends_on),
+        }
+
+
+def _box_from_dict(d: dict) -> Box:
+    raw = d.get("status") if d.get("status") is not None else d.get("raw_status")
+    return Box(
+        name=str(d.get("name") or d.get("box") or d.get("job") or ""),
+        status=normalize_status(raw),
+        last_start=_iso(d.get("last_start") or d.get("start")),
+        last_end=_iso(d.get("last_end") or d.get("end")),
+        depends_on=[str(x) for x in (d.get("depends_on") or d.get("dependencies") or [])],
+    )
+
+
+def list_boxes(config: dict, secret: dict | None = None) -> list[Box]:
+    """Discover the boxes a team's Autosys exposes. Inline `boxes` win (demo/tests); else the AE
+    REST API. A box is job_type == BOX; dependencies come from its `condition`. Best-effort parsing
+    tolerant of version-specific shapes."""
+    cfg = config or {}
+    if cfg.get("boxes"):
+        return [_box_from_dict(b) for b in cfg["boxes"] if isinstance(b, dict)]
+    if cfg.get("runs"):
+        # Derive the box list from run history: latest run per box name.
+        by_name: dict[str, Box] = {}
+        for r in runs_from_inline(cfg["runs"]):
+            cur = by_name.get(r.job_name)
+            if cur is None or (r.end or r.start or "") > (cur.last_end or cur.last_start or ""):
+                by_name[r.job_name] = Box(
+                    name=r.job_name, status=r.status, last_start=r.start, last_end=r.end
+                )
+        return list(by_name.values())
+    base_url = cfg.get("base_url")
+    if not base_url:
+        return []
+    import requests
+
+    token = (secret or {}).get("api_token") or (secret or {}).get("token") or cfg.get("api_token")
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    resp = requests.get(base_url, headers=headers, timeout=float(cfg.get("timeout") or 10.0))
+    resp.raise_for_status()
+    payload = resp.json()
+    if isinstance(payload, dict):
+        for key in ("data", "jobs", "boxes", "result", "results"):
+            if isinstance(payload.get(key), list):
+                payload = payload[key]
+                break
+    if not isinstance(payload, list):
+        return []
+    out = []
+    for d in payload:
+        if not isinstance(d, dict):
+            continue
+        # Only boxes (containers); skip child jobs if the API returns a job_type.
+        jt = str(d.get("job_type") or d.get("type") or "BOX").upper()
+        if jt not in ("BOX", "B", ""):
+            continue
+        out.append(_box_from_dict(d))
+    return out
+
+
+def test_connection(config: dict, secret: dict | None = None) -> tuple[bool, str]:
+    """Verify we can reach the Autosys source and report how many boxes were discovered."""
+    try:
+        boxes = list_boxes(config, secret)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"Autosys unreachable: {exc}"
+    return True, f"discovered {len(boxes)} box(es)"
+
+
+def _normalize_name(s: str) -> str:
+    """Collapse a box/table name to comparable tokens: lowercase alphanumerics, drop common
+    prefixes/suffixes (load/box/job/_vw/schema qualifiers)."""
+    import re
+
+    s = (s or "").lower().split(".")[-1]  # strip schema/db qualifier
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    drop = {"load", "box", "job", "daily", "etl", "vw", "stg", "staging", "tbl", "table"}
+    return " ".join(t for t in s.split() if t and t not in drop)
+
+
+def suggest_box(box_names: list[str], table_ref: str) -> str | None:
+    """Best box for a table by name similarity (e.g. LOAD_ORDERS → DW.GOLD.ORDERS). Returns the
+    box name when there's a confident token-overlap match, else None (caller lets the user pick)."""
+    target = set(_normalize_name(table_ref).split())
+    if not target:
+        return None
+    best, best_score = None, 0.0
+    for name in box_names:
+        toks = set(_normalize_name(name).split())
+        if not toks:
+            continue
+        overlap = len(target & toks)
+        if not overlap:
+            continue
+        score = overlap / len(target | toks)  # Jaccard
+        if score > best_score:
+            best, best_score = name, score
+    return best if best_score >= 0.5 else None

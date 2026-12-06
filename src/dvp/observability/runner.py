@@ -19,7 +19,7 @@ from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
 from dvp.core.logging import get_logger
 from dvp.core.tenancy import Permission, TenantContext
-from dvp.db.models import Connection, DQRule, MetadataConvention, Monitor, MonitorRun
+from dvp.db.models import Connection, DQRule, Integration, MetadataConvention, Monitor, MonitorRun
 from dvp.db.session import MetadataStore
 from dvp.observability.evaluator import evaluate
 from dvp.observability.freshness_sql import has_batch_token
@@ -139,6 +139,23 @@ class MonitorRunner:
                 freshness_cfg = monitor_fresh
             else:
                 freshness_cfg = conv_fresh
+            # Autosys freshness can reference a per-team job source (configured once in Integrations):
+            # pull its base_url/boxes/runs + decrypted token so monitors don't repeat URL/token.
+            if freshness_cfg.get("source") == "autosys" and freshness_cfg.get("job_source_id"):
+                integ = s.get(Integration, freshness_cfg["job_source_id"])
+                if integ is not None and integ.group_id == ctx.group_id:
+                    sec = (
+                        self.secrets.get(ctx, integ.secret_ref)
+                        if (integ.secret_ref and self.secrets)
+                        else None
+                    )
+                    # Keep only the monitor's non-null keys so its default None base_url/runs don't
+                    # clobber the job source's config.
+                    mon_keys = {k: v for k, v in freshness_cfg.items() if v is not None}
+                    freshness_cfg = {**(integ.config or {}), **mon_keys}
+                    token = (sec or {}).get("api_token") or (sec or {}).get("token")
+                    if token:
+                        freshness_cfg["token"] = token
 
         # In-flight marker so the top-bar bell can show observability runs (not just compares).
         # A short-lived row (table_ref=None, status="running") — created now, removed when done.
