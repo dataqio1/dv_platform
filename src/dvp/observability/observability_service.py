@@ -194,6 +194,8 @@ class ProfilerService:
                 snap["freshness_cadence_seconds"] = float(observation["freshness_cadence_seconds"])
             if observation.get("freshness_loads"):
                 snap["freshness_loads"] = observation["freshness_loads"]
+            if observation.get("upstream_job"):
+                snap["upstream_job"] = observation["upstream_job"]
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -1092,16 +1094,19 @@ class TableObservabilityService:
                 if conv and (conv.freshness or {}).get("sql"):
                     conv_fresh = conv.freshness
                     break
-            if conv_fresh.get("source") == "batch_control":
+            if conv_fresh.get("source") in ("batch_control", "autosys"):
                 fresh_cfg = conv_fresh
-            elif monitor_fresh.get("sql"):
+            elif monitor_fresh.get("source") == "autosys" or monitor_fresh.get("sql"):
                 fresh_cfg = monitor_fresh
             else:
                 fresh_cfg = conv_fresh
             from dvp.observability.freshness_sql import has_batch_token
 
             fsql = (fresh_cfg.get("sql") or "")
-            if fresh_cfg.get("source") == "batch_control" or has_batch_token(fsql):
+            if fresh_cfg.get("source") == "autosys":
+                f_kind = "autosys"
+                f_col = fresh_cfg.get("job")  # the job that loads this table
+            elif fresh_cfg.get("source") == "batch_control" or has_batch_token(fsql):
                 f_kind = "batch_control"
                 f_col = fresh_cfg.get("end_column")
             elif fresh_cfg.get("source") == "custom_sql" and fsql.strip():
@@ -1136,6 +1141,16 @@ class TableObservabilityService:
                         if card["pillar"] == "freshness" and card["headline"] == "Not configured yet":
                             card["headline"] = f"{suggested['column']} looks like the load time"
                             card["detail"] = "Confirm it and the next check reads that column"
+            # Surface a failed/running upstream load job on the freshness card, so a stale table
+            # explains itself ("upstream job LOAD_X failed") instead of looking like a mystery.
+            uj = gaps.get("upstream_job")
+            if uj and uj.get("status") and uj["status"] != "success":
+                note = f"Upstream job {uj.get('job') or 'job'} {uj['status']}"
+                for card in cards:
+                    if card["pillar"] == "freshness":
+                        card["detail"] = f"{card['detail']} · {note}" if card.get("detail") else note
+                        card["upstream_job"] = uj
+                        break
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,
@@ -1563,6 +1578,7 @@ class TableObservabilityService:
             "columns": snap.get("columns"),
             "freshness_source": snap.get("freshness_source"),
             "freshness_cadence_seconds": snap.get("freshness_cadence_seconds"),
+            "upstream_job": snap.get("upstream_job"),
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001

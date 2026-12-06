@@ -403,7 +403,7 @@ export interface Monitor {
   metadata_convention_ids?: string[] | null;
 }
 
-export type FreshnessSource = "auto" | "watermark" | "file_arrival";
+export type FreshnessSource = "auto" | "watermark" | "file_arrival" | "autosys";
 
 export interface AlertPolicy {
   freshness: {
@@ -411,6 +411,7 @@ export interface AlertPolicy {
     cadence_hours: number;
     warn_after_hours: number;
     severe_after_hours: number;
+    job?: string; // Autosys job name/glob (source=autosys)
   };
   quality: { warn_below: number; severe_below: number };
   volume: { warn_pct: number | null; severe_pct: number | null };

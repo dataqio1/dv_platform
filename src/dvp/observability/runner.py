@@ -133,9 +133,9 @@ class MonitorRunner:
                 if conv and (conv.freshness or {}).get("sql"):
                     conv_fresh = conv.freshness
                     break
-            if conv_fresh.get("source") == "batch_control":
+            if conv_fresh.get("source") in ("batch_control", "autosys"):
                 freshness_cfg = conv_fresh
-            elif monitor_fresh.get("sql"):
+            elif monitor_fresh.get("source") == "autosys" or monitor_fresh.get("sql"):
                 freshness_cfg = monitor_fresh
             else:
                 freshness_cfg = conv_fresh
@@ -182,6 +182,8 @@ class MonitorRunner:
                 self._apply_batch_freshness(backfill_conn, freshness_cfg, database, schema, name, observation, batch_col)
             elif src == "custom_sql":
                 self._apply_custom_freshness(backfill_conn, freshness_cfg, database, schema, name, observation)
+            elif src == "autosys":
+                self._apply_autosys_freshness(freshness_cfg, name, observation)
             prof.record_snapshot(ctx, monitor_id, fqn, observation)
             # First-run SCD2 volume backfill (seed daily history so baseline rules skip Learning).
             # Idempotent + best-effort — a no-op on non-SCD2 tables and after the first seed.
@@ -558,6 +560,67 @@ class MonitorRunner:
                 begin if isinstance(begin, str) else begin.isoformat() if hasattr(begin, "isoformat") else str(begin)
             )
         observation["queries"] = list(observation.get("queries") or []) + ["custom_freshness"]
+
+    def _apply_autosys_freshness(self, cfg: dict, name: str, observation: dict) -> None:
+        """Freshness from the Autosys job that loads this table: last load = the job's most recent
+        *successful* run. A failed latest run leaves last-load at the prior success (so staleness
+        detection fires naturally) and attaches upstream-job evidence so the incident explains
+        itself ("upstream job LOAD_X FAILED"). Best-effort — a fetch error records a freshness_gap
+        rather than failing the run (golden rule #3)."""
+        from dvp.observability import freshness_sql as fs
+        from dvp.jobs import autosys
+
+        if (cfg or {}).get("source") != "autosys":
+            return
+        pattern = str(cfg.get("job") or cfg.get("job_pattern") or name)
+        try:
+            runs = autosys.match_job(autosys.job_runs(cfg), pattern)
+        except Exception as exc:  # noqa: BLE001
+            observation["freshness_gap"] = f"Autosys status unavailable: {exc}"
+            return
+        if not runs:
+            observation["freshness_gap"] = f"No Autosys runs for job {pattern}"
+            return
+        observation["freshness_source"] = "autosys"
+        latest = autosys.latest_run(runs)
+        succ = autosys.latest_success(runs)
+        if latest is not None:
+            observation["upstream_job"] = {
+                "job": latest.job_name, "status": latest.status,
+                "raw_status": latest.raw_status, "end": latest.end,
+            }
+        # History for the chart/tooltip: every completed run (job, status, begin/end, duration).
+        recs = []
+        success_ends = []
+        for r in runs:
+            end_dt = fs.parse_dt(r.end)
+            begin_dt = fs.parse_dt(r.start)
+            if end_dt is None:
+                continue
+            recs.append({
+                "job": r.job_name, "status": r.status,
+                "begin": begin_dt.isoformat() if begin_dt else None,
+                "end": end_dt.isoformat(),
+                "duration_seconds": (end_dt - begin_dt).total_seconds() if begin_dt else None,
+            })
+            if r.status == autosys.SUCCESS:
+                success_ends.append(end_dt)
+        if recs:
+            observation["freshness_loads"] = recs
+        if succ is None:
+            observation["freshness_gap"] = (
+                f"Upstream job {pattern} has no successful run"
+                + (f" (latest: {latest.status})" if latest else "")
+            )
+            return
+        observation.pop("freshness_gap", None)
+        observation["last_load_ts"] = succ.end
+        if succ.start:
+            observation["freshness_begin_ts"] = succ.start
+        cadence = fs.infer_cadence_seconds(success_ends)
+        if cadence:
+            observation["freshness_cadence_seconds"] = cadence
+        observation["queries"] = list(observation.get("queries") or []) + ["autosys_freshness"]
 
     def _profile(
         self,
