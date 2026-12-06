@@ -650,9 +650,9 @@ export const api = {
   integrationDeliveries: (id: string, limit = 20) =>
     call<Record<string, unknown>[]>("GET", `/integrations/${seg(id)}/deliveries?limit=${limit}`),
   listRoutes: () => call<NotificationRoute[]>("GET", "/integrations/routes"),
-  createRoute: (body: { event?: string; min_severity: string; integration_id: string; enabled?: boolean }) =>
+  createRoute: (body: { event?: string; min_severity: string; integration_id: string; enabled?: boolean; monitor_id?: string | null; dimensions?: string[]; quiet_hours?: Record<string, unknown> }) =>
     call<NotificationRoute>("POST", "/integrations/routes", body),
-  updateRoute: (id: string, body: { min_severity?: string; enabled?: boolean }) =>
+  updateRoute: (id: string, body: { min_severity?: string; enabled?: boolean; monitor_id?: string | null; dimensions?: string[]; quiet_hours?: Record<string, unknown> }) =>
     call<NotificationRoute>("PATCH", `/integrations/routes/${seg(id)}`, body),
   deleteRoute: (id: string) => call<unknown>("DELETE", `/integrations/routes/${seg(id)}`),
 

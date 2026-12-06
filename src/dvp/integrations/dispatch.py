@@ -8,13 +8,15 @@ incident. Each attempt is logged as a NotificationDelivery (history + per-incide
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from dvp.core.logging import get_logger
 from dvp.db.base import utcnow
 from dvp.db.models import Integration, NotificationDelivery, NotificationRoute
 from dvp.integrations.providers import build_channel_provider
-from dvp.integrations.specs import severity_rank
+from dvp.integrations.specs import in_quiet_hours, severity_rank
 from dvp.services import audit
 
 log = get_logger("dvp.integrations.dispatch")
@@ -53,6 +55,10 @@ class NotificationDispatcher:
         subject = f"[{str(sev).upper()}] {incident.get('summary') or 'Data incident'}"
         body = _render(incident)
 
+        now = datetime.now(UTC)
+        inc_monitor = incident.get("monitor_id")
+        inc_dim = incident.get("dimension")
+
         with self.store.session(ctx) as s:
             routes = s.scalars(
                 select(NotificationRoute).where(
@@ -61,16 +67,22 @@ class NotificationDispatcher:
                     NotificationRoute.enabled,
                 )
             ).all()
-            done: set[str] = set()
+            # Group every matching route by its target channel: a channel delivers at most once per
+            # incident (natural dedup), even if several routes point at it.
+            by_integ: dict[str, list[NotificationRoute]] = {}
             for route in routes:
                 if severity_rank(sev) < severity_rank(route.min_severity):
                     continue
-                integ = s.get(Integration, route.integration_id)
+                if route.monitor_id and route.monitor_id != inc_monitor:
+                    continue
+                if route.dimensions and inc_dim not in route.dimensions:
+                    continue
+                by_integ.setdefault(route.integration_id, []).append(route)
+
+            for integ_id, matched in by_integ.items():
+                integ = s.get(Integration, integ_id)
                 if integ is None or not integ.enabled or integ.category != "channel":
                     continue
-                if integ.id in done:
-                    continue
-                done.add(integ.id)
                 dup = s.scalar(
                     select(NotificationDelivery).where(
                         NotificationDelivery.group_id == ctx.group_id,
@@ -81,7 +93,27 @@ class NotificationDispatcher:
                 )
                 if dup is not None:
                     continue
-                self._deliver(s, ctx, integ, event, incident, subject, body)
+                # Deliver if ANY matching route is active now; only suppress when every matching
+                # route for this channel is inside its quiet window.
+                if any(not in_quiet_hours(r.quiet_hours, now) for r in matched):
+                    self._deliver(s, ctx, integ, event, incident, subject, body)
+                else:
+                    self._record_suppressed(s, ctx, integ, event, incident, subject)
+
+    def _record_suppressed(self, s, ctx, integ, event, incident, subject) -> None:  # noqa: ANN001
+        """Quiet hours: don't send, but record it so it's visible (never silently dropped). The
+        channel's health is untouched — suppression is a routing choice, not a failure."""
+        s.add(
+            NotificationDelivery(
+                org_id=ctx.org_id, group_id=ctx.group_id, integration_id=integ.id,
+                event=event, entity_type="incident", entity_id=incident.get("id"),
+                status="suppressed", detail={"subject": subject, "detail": "quiet hours"}, ts=utcnow(),
+            )
+        )
+        audit.record(
+            s, ctx, "notification.suppressed", entity_type="integration", entity_id=integ.id,
+            detail={"event": event, "incident": incident.get("id"), "reason": "quiet_hours"},
+        )
 
     def _deliver(self, s, ctx, integ, event, incident, subject, body) -> None:  # noqa: ANN001
         secret = (

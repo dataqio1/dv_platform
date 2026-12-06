@@ -272,6 +272,14 @@ export interface IntegrationSpecs {
   providers: IntegrationProviderSpec[];
   events: string[];
   severities: string[];
+  dimensions?: string[];
+}
+
+export interface QuietHours {
+  start: string; // "HH:MM"
+  end: string;   // "HH:MM"
+  tz?: string;
+  days?: number[]; // weekday ints, Mon=0
 }
 
 export interface NotificationRoute {
@@ -280,6 +288,9 @@ export interface NotificationRoute {
   min_severity: string;
   integration_id: string;
   enabled: boolean;
+  monitor_id?: string | null;
+  dimensions?: string[];
+  quiet_hours?: QuietHours | Record<string, never>;
 }
 
 // ---- Historical-baseline metrics ----

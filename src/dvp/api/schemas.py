@@ -642,11 +642,25 @@ class RouteCreate(BaseModel):
     min_severity: str = Field(default="warning", examples=["info", "warning", "critical"])
     integration_id: str
     enabled: bool = True
+    # Optional narrowing — all default to "match everything".
+    monitor_id: str | None = Field(default=None, description="only this monitor (null = any)")
+    dimensions: list[str] | None = Field(
+        default=None, examples=[["freshness", "volume"]], description="only these pillars ([] = any)"
+    )
+    quiet_hours: dict | None = Field(
+        default=None,
+        examples=[{"start": "22:00", "end": "06:00", "tz": "America/New_York", "days": [0, 1, 2, 3, 4]}],
+        description="suppress delivery during this daily window ({} = always on)",
+    )
 
 
 class RouteUpdate(BaseModel):
     min_severity: str | None = Field(default=None, examples=["warning", "critical"])
     enabled: bool | None = None
+    # Present-but-null clears a filter; omitted leaves it unchanged (see router: model_fields_set).
+    monitor_id: str | None = None
+    dimensions: list[str] | None = None
+    quiet_hours: dict | None = None
 
 
 class MetricCreate(BaseModel):
