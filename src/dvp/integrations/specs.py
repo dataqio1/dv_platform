@@ -114,6 +114,26 @@ PROVIDER_SPECS: list[dict] = [
             {"key": "api_token", "label": "API token", "input": "password", "secret": True},
         ],
     },
+    # Copilot: the per-tenant LLM that powers the in-app chat assistant.
+    {
+        "provider": "openai",
+        "category": "copilot",
+        "label": "OpenAI (or compatible)",
+        "fields": [
+            {"key": "api_key", "label": "API key", "input": "password", "secret": True},
+            {"key": "model", "label": "Model (e.g. gpt-4o)", "input": "text", "secret": False},
+            {"key": "base_url", "label": "Base URL (optional — Azure/compatible)", "input": "text", "secret": False},
+        ],
+    },
+    {
+        "provider": "anthropic",
+        "category": "copilot",
+        "label": "Anthropic (Claude)",
+        "fields": [
+            {"key": "api_key", "label": "API key", "input": "password", "secret": True},
+            {"key": "model", "label": "Model (e.g. claude-sonnet-4-6)", "input": "text", "secret": False},
+        ],
+    },
 ]
 
 _BY_PROVIDER = {p["provider"]: p for p in PROVIDER_SPECS}

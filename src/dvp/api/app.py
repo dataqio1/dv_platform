@@ -205,6 +205,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         audit,
         compares,
         connections,
+        copilot,
         dbt,
         feedback,
         finder,
@@ -233,6 +234,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(access.router, prefix=API_PREFIX)
     app.include_router(system.router, prefix=API_PREFIX)
     app.include_router(integrations.router, prefix=API_PREFIX)
+    app.include_router(copilot.router, prefix=API_PREFIX)
     app.include_router(metrics.router, prefix=API_PREFIX)
     app.include_router(connections.router, prefix=API_PREFIX)
     app.include_router(finder.router, prefix=API_PREFIX)

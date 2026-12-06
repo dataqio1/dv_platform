@@ -166,6 +166,8 @@ class IntegrationService:
                 if integ.category == "job_source":
                     # Inbound source: "test" = reach it and report what we discovered.
                     ok, detail = _test_job_source(integ.provider, integ.config, secret)
+                elif integ.category == "copilot":
+                    ok, detail = _test_copilot(integ.provider, integ.config, secret)
                 else:
                     provider = build_channel_provider(
                         integ.provider, integ.config, secret, local=local, notifier=self.notifier
@@ -327,6 +329,19 @@ def _test_job_source(provider: str, config: dict, secret: dict | None) -> tuple[
 
         return autosys.test_connection(config or {}, secret)
     return False, f"unknown job source provider: {provider}"
+
+
+def _test_copilot(provider: str, config: dict, secret: dict | None) -> tuple[bool, str]:
+    """Connectivity check for a copilot LLM: a tiny completion confirms the key + model work."""
+    from dvp.copilot.providers import build_provider
+
+    try:
+        res = build_provider(provider, config or {}, secret).complete(
+            [{"role": "user", "content": "Reply with the single word: ok"}], []
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}: {exc}"
+    return (bool(res.content), f"model responded: {(res.content or '').strip()[:60]}")
 
 
 def _split(provider: str, values: dict) -> tuple[dict, dict]:
