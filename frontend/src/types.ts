@@ -275,6 +275,15 @@ export interface IntegrationSpecs {
   dimensions?: string[];
 }
 
+/** A tenant (team) the signed-in user may act within — one per /me/groups entry. */
+export interface TeamInfo {
+  user_id: string;
+  org_id: string;
+  group_id: string;
+  name: string;
+  role: string;
+}
+
 export interface QuietHours {
   start: string; // "HH:MM"
   end: string;   // "HH:MM"
