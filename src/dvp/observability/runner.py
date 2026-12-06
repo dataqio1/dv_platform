@@ -589,22 +589,37 @@ class MonitorRunner:
 
         if (cfg or {}).get("source") != "autosys":
             return
-        pattern = str(cfg.get("job") or cfg.get("job_pattern") or name)
+        # Watch the box and/or its named tasks (child jobs); fall back to a single job / the table.
+        patterns = []
+        if cfg.get("box"):
+            patterns.append(str(cfg["box"]))
+        patterns += [str(t) for t in (cfg.get("tasks") or []) if str(t).strip()]
+        if not patterns:
+            patterns = [str(cfg.get("job") or cfg.get("job_pattern") or name)]
+        label = ", ".join(patterns)
         try:
-            runs = autosys.match_job(autosys.job_runs(cfg), pattern)
+            runs = autosys.match_any(autosys.job_runs(cfg), patterns)
         except Exception as exc:  # noqa: BLE001
             observation["freshness_gap"] = f"Autosys status unavailable: {exc}"
             return
         if not runs:
-            observation["freshness_gap"] = f"No Autosys runs for job {pattern}"
+            observation["freshness_gap"] = f"No Autosys runs for {label}"
             return
         observation["freshness_source"] = "autosys"
         latest = autosys.latest_run(runs)
         succ = autosys.latest_success(runs)
-        if latest is not None:
+        # Surface a FAILED watched job even if another watched job succeeded more recently: the
+        # most-recent run of any single box/task that failed is the thing to show.
+        focus = latest
+        for p in patterns:
+            lr = autosys.latest_run(autosys.match_job(runs, p))
+            if lr is not None and lr.status == autosys.FAILURE:
+                focus = lr
+                break
+        if focus is not None:
             observation["upstream_job"] = {
-                "job": latest.job_name, "status": latest.status,
-                "raw_status": latest.raw_status, "end": latest.end,
+                "job": focus.job_name, "status": focus.status,
+                "raw_status": focus.raw_status, "end": focus.end,
             }
         # History for the chart/tooltip: every completed run (job, status, begin/end, duration).
         recs = []
@@ -626,7 +641,7 @@ class MonitorRunner:
             observation["freshness_loads"] = recs
         if succ is None:
             observation["freshness_gap"] = (
-                f"Upstream job {pattern} has no successful run"
+                f"Upstream job {label} has no successful run"
                 + (f" (latest: {latest.status})" if latest else "")
             )
             return

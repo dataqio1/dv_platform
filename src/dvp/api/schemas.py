@@ -97,7 +97,11 @@ class FreshnessPolicy(BaseModel):
     # Autosys freshness (source=autosys): the table is fresh as of the last SUCCESSFUL run of the
     # job that loads it. `job` is the job name/glob (defaults to the table name). Runs come from the
     # AE REST API (`base_url` + `token`) or an inline `runs` list (demo/tests — real data, no server).
-    job: str | None = Field(default=None, examples=["LOAD_ORDERS", "LOAD_*"])
+    # The Autosys box (ETL pipeline) + optional task names (child jobs) that load this table. The
+    # table is fresh as of the latest SUCCESSFUL run among them; a failed watched job is surfaced.
+    box: str | None = Field(default=None, examples=["LOAD_ORDERS_BOX"])
+    tasks: list[str] | None = Field(default=None, examples=[["EXTRACT_ORDERS", "MERGE_ORDERS"]])
+    job: str | None = Field(default=None, examples=["LOAD_ORDERS", "LOAD_*"])  # back-compat single name
     # Preferred: reference a per-team Autosys job source configured once in Integrations (URL + token
     # in the SecretStore). base_url/token below are the inline fallback; runs is for demo/tests.
     job_source_id: str | None = Field(default=None, description="Autosys job source (integration) id")

@@ -97,6 +97,37 @@ def test_autosys_failed_latest_run_keeps_prior_success_and_explains(client):
     assert "load_claims" in (fresh.get("detail") or "").lower(), fresh
 
 
+def test_autosys_box_and_tasks_watch_all(client):
+    # Freshness watches the box AND named tasks; fresh as of the latest success among them, and a
+    # failed task is surfaced even though the box itself succeeded later.
+    runs = [
+        {"job": "LOAD_ORDERS_BOX", "status": "SU", "start": "2026-12-06T01:00:00", "end": "2026-12-06T01:40:00"},
+        {"job": "EXTRACT_ORDERS", "status": "SU", "start": "2026-12-06T01:00:00", "end": "2026-12-06T01:10:00"},
+        {"job": "MERGE_ORDERS", "status": "FA", "start": "2026-12-06T01:15:00", "end": "2026-12-06T01:20:00"},
+    ]
+    coords = {"database": "DW", "schema": "GOLD", "tables": {"ORDERS": {"columns": COLS, "rows": [{"ID": 1}]}}}
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "c-box", "auth_method": "none", "coordinates": coords,
+    }).json()["data"]["id"]
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "orders",
+        "scope": {"database": "DW", "schema": "GOLD", "tables": ["ORDERS"]},
+        "alert_policy": {"freshness": {
+            "source": "autosys", "box": "LOAD_ORDERS_BOX",
+            "tasks": ["EXTRACT_ORDERS", "MERGE_ORDERS"], "runs": runs,
+        }},
+    }).json()["data"]["id"]
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+    data, fresh = _freshness(client, mid, "DW.GOLD.ORDERS")
+    assert data["freshness_source_kind"] == "autosys"
+    assert "LOAD_ORDERS_BOX" in (data.get("freshness_column") or "")
+    # latest success among box+tasks is the box at 01:40
+    assert (fresh.get("last_load_at") or "").startswith("2026-12-06T01:40")
+    # the failed MERGE_ORDERS task is surfaced even though the box succeeded later
+    assert fresh.get("upstream_job", {}).get("job") == "MERGE_ORDERS", fresh
+    assert fresh["upstream_job"]["status"] == "failure"
+
+
 def test_autosys_no_successful_run_reports_gap(client):
     mid = _monitor_with_runs(client, "RAW", "LOAD_RAW", [
         {"job": "LOAD_RAW", "status": "FA", "start": "2026-12-06T01:00:00", "end": "2026-12-06T01:02:00"},

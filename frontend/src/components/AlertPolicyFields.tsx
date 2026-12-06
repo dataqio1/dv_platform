@@ -86,14 +86,29 @@ export function AlertPolicyFields({
                 </select>
               </Field>
               <Field
-                label="Box / job"
-                hint="Fresh as of this box's last SUCCESSFUL run. Leave blank to match each table to the box of the same name."
+                label="Box"
+                hint="The Autosys box (ETL pipeline) that loads this table. Blank = match each table to the box of the same name."
               >
                 <input
                   type="text"
-                  value={f.job ?? ""}
-                  placeholder="LOAD_ORDERS (blank = table name)"
-                  onChange={(e) => setFresh({ job: e.target.value || undefined })}
+                  value={f.box ?? ""}
+                  placeholder="LOAD_ORDERS_BOX (blank = table name)"
+                  onChange={(e) => setFresh({ box: e.target.value || undefined })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
+                />
+              </Field>
+              <Field
+                label="Tasks (optional)"
+                hint="Specific task (child job) names within the box to watch, comma-separated. Fresh as of the latest success among the box + these tasks; a failed one is surfaced."
+              >
+                <input
+                  type="text"
+                  value={(f.tasks ?? []).join(", ")}
+                  placeholder="EXTRACT_ORDERS, MERGE_ORDERS"
+                  onChange={(e) => {
+                    const tasks = e.target.value.split(",").map((t) => t.trim()).filter(Boolean);
+                    setFresh({ tasks: tasks.length ? tasks : undefined });
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
                 />
               </Field>

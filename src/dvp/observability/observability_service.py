@@ -1105,7 +1105,10 @@ class TableObservabilityService:
             fsql = (fresh_cfg.get("sql") or "")
             if fresh_cfg.get("source") == "autosys":
                 f_kind = "autosys"
-                f_col = fresh_cfg.get("job")  # the job that loads this table
+                # Label with the box (+ task count) that loads this table.
+                _box = fresh_cfg.get("box") or fresh_cfg.get("job")
+                _tasks = fresh_cfg.get("tasks") or []
+                f_col = (f"{_box} (+{len(_tasks)} task{'s' if len(_tasks) != 1 else ''})" if _tasks else _box)
             elif fresh_cfg.get("source") == "batch_control" or has_batch_token(fsql):
                 f_kind = "batch_control"
                 f_col = fresh_cfg.get("end_column")
