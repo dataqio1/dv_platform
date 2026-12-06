@@ -235,6 +235,36 @@ class IntegrationService:
             "failed": [d.name for d in tableau.stale_or_failed(dashboards)],
         }
 
+    def impacted_dashboards(self, ctx: TenantContext, table_ref: str) -> dict:
+        """Across every BI source, the dashboards that consume `table_ref` — the blast radius of a
+        data problem on that table (each tagged with its source + latest refresh status)."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            sources = s.scalars(
+                select(Integration).where(
+                    Integration.group_id == ctx.group_id, Integration.category == "bi_source"
+                )
+            ).all()
+            resolved = [(i, self.secrets.get(ctx, i.secret_ref) if (i.secret_ref and self.secrets) else None)
+                        for i in sources]
+        from dvp.bi import tableau
+
+        out = []
+        for integ, secret in resolved:
+            try:
+                matched = tableau.dashboards_for_table(
+                    tableau.list_dashboards(integ.config or {}, secret), table_ref
+                )
+            except Exception:  # noqa: BLE001 - one unreachable source shouldn't break the view
+                continue
+            for d in matched:
+                out.append({"source": integ.name, **d.as_dict()})
+        return {
+            "table_ref": table_ref,
+            "dashboards": out,
+            "failed": [d["name"] for d in out if d.get("status") == "failure"],
+        }
+
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
         integ = s.scalar(
             select(Integration).where(

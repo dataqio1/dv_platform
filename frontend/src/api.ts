@@ -685,6 +685,10 @@ export const api = {
   integrationSpecs: () => call<IntegrationSpecs>("GET", "/integrations/provider-specs"),
   listIntegrations: (category?: string) =>
     call<Integration[]>("GET", `/integrations${category ? `?category=${encodeURIComponent(category)}` : ""}`),
+  // Dashboards (across BI sources) that consume a table — its downstream blast radius.
+  impactedDashboards: (tableRef: string) =>
+    call<{ table_ref: string; dashboards: { name: string; workbook: string | null; status: string; last_refresh_at: string | null; source: string }[]; failed: string[] }>(
+      "GET", `/integrations/bi/impact?table_ref=${encodeURIComponent(tableRef)}`),
   // Boxes an Autosys job source exposes (+ an auto-match suggestion for a table).
   discoverBoxes: (id: string, tableRef?: string) =>
     call<{ boxes: { name: string; status: string; last_end: string | null; depends_on: string[] }[]; suggested: string | null }>(

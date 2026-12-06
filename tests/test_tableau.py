@@ -72,3 +72,29 @@ def test_mcp_tableau_tools(container, ctx):
     assert any(x["id"] == js["id"] for x in r.list_bi_sources())
     out = r.list_tableau_dashboards(js["id"])
     assert out["failed"] == ["Risk Daily"]
+
+
+# ------------------------------- lineage / impact -------------------------------
+def test_dashboards_for_table_matches_by_name_or_ref():
+    ds = tableau.list_dashboards({"dashboards": DASH})
+    hit = tableau.dashboards_for_table(ds, "DW.GOLD.ORDERS")
+    assert [d.name for d in hit] == ["Sales Overview"]      # Sales Overview consumes DW.GOLD.ORDERS
+    assert tableau.dashboards_for_table(ds, "DW.GOLD.NOWHERE") == []
+
+
+def test_impact_lists_downstream_dashboards(client):
+    _src(client)
+    out = client.get(f"{API}/integrations/bi/impact?table_ref=DW.GOLD.ORDERS").json()["data"]
+    assert [d["name"] for d in out["dashboards"]] == ["Sales Overview"]
+    assert out["dashboards"][0]["source"] == "prod-tableau"
+
+
+def test_mcp_impacted_dashboards(container, ctx):
+    from dvp.mcp.server import McpToolRouter
+    from dvp.services.integrations import IntegrationService
+
+    IntegrationService(container.metadata, container.secrets, container.settings).create(
+        ctx, provider="tableau", name="t",
+        values={"server_url": "https://x", "site": "s", "token": "tok", "dashboards": DASH})
+    out = McpToolRouter(container, ctx).impacted_dashboards("DW.GOLD.ORDERS")
+    assert [d["name"] for d in out["dashboards"]] == ["Sales Overview"]

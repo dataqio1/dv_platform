@@ -52,6 +52,7 @@ TOOL_CATALOG: dict[str, str] = {
     # Tableau / BI
     "list_bi_sources": "List the team's configured BI sources (Tableau).",
     "list_tableau_dashboards": "Discover a Tableau source's dashboards + extract-refresh status (failed ones flagged) — answers 'which dashboards are stale/failing?'.",
+    "impacted_dashboards": "Dashboards (across all BI sources) that consume a table — the blast radius; answers 'which dashboards are affected by <table>?'.",
     # data validation
     "list_compares": "List compare test cases with their latest summary.",
     "create_compare": "Create a compare test case (count|schema|data) — requires WRITE.",
@@ -173,6 +174,11 @@ class McpToolRouter:
         return IntegrationService(
             self.container.metadata, self.container.secrets, self.container.settings
         ).discover_dashboards(self.ctx, bi_source_id)
+
+    def impacted_dashboards(self, table_ref: str) -> dict:
+        return IntegrationService(
+            self.container.metadata, self.container.secrets, self.container.settings
+        ).impacted_dashboards(self.ctx, table_ref)
 
     # ----- data validation -----
     def list_compares(self) -> list[dict]:

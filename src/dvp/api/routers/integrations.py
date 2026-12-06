@@ -91,6 +91,15 @@ def discover_dashboards(integration_id: str, ctx: ContextDep, container: Contain
     return ApiResponse.ok(_isvc(container).discover_dashboards(ctx, integration_id))
 
 
+@router.get("/bi/impact")
+def impacted_dashboards(
+    ctx: ContextDep, container: ContainerDep,
+    table_ref: str = Query(description="the table whose downstream dashboards to list"),
+) -> ApiResponse[dict]:
+    """Dashboards (across all BI sources) that consume a table — its blast radius."""
+    return ApiResponse.ok(_isvc(container).impacted_dashboards(ctx, table_ref))
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 def create_integration(
     body: IntegrationCreate, ctx: ContextDep, container: ContainerDep

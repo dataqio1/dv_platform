@@ -489,6 +489,7 @@ export default function TableObservability() {
   const [confirmProfile, setConfirmProfile] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [impacted, setImpacted] = useState<{ name: string; workbook: string | null; status: string; source: string }[]>([]);
   // null = use the monitor's configured analysis window (lookback); 0 = all history; N = N days.
   const [windowDays, setWindowDays] = useState<number | null>(null);
   const [lookback, setLookback] = useState(30);
@@ -512,6 +513,11 @@ export default function TableObservability() {
       .then((r) => setIncidents(r.data))
       .catch(() => setIncidents([]));
   }, [monitorId, tableRef]);
+
+  // Downstream Tableau dashboards that consume this table — the blast radius of a problem here.
+  useEffect(() => {
+    api.impactedDashboards(tableRef).then((r) => setImpacted(r.data.dashboards)).catch(() => setImpacted([]));
+  }, [tableRef]);
 
   const load = useCallback(() => {
     api
@@ -838,6 +844,32 @@ export default function TableObservability() {
           </div>
           <LineageSide title="Upstream" rows={data.lineage.upstream} />
           <LineageSide title="Downstream" rows={data.lineage.downstream} />
+          {impacted.length > 0 && (
+            <div className="mt-3 border-t border-slate-100 pt-3">
+              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                Dashboards impacted ({impacted.length})
+              </div>
+              <div className="space-y-1">
+                {impacted.map((d) => (
+                  <div key={d.source + d.name} className="flex items-center justify-between gap-2 text-sm">
+                    <span className="min-w-0 truncate text-navy">
+                      📊 {d.name}
+                      {d.workbook && <span className="text-xs text-slate-400"> · {d.workbook}</span>}
+                    </span>
+                    <span className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      d.status === "failure" ? "bg-rose-50 text-rose-700"
+                        : d.status === "success" ? "bg-emerald-50 text-emerald-700"
+                        : "bg-slate-100 text-slate-500"}`}>
+                      {d.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Tableau dashboards downstream of this table — the blast radius if it's late or wrong.
+              </p>
+            </div>
+          )}
           {(data.lineage.upstream ?? []).length === 0 && (data.lineage.downstream ?? []).length === 0 && (
             <div className="mt-3 space-y-1">
               {data.lineage.nodes.map((n) => (

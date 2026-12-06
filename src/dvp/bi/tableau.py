@@ -115,3 +115,21 @@ def test_connection(config: dict, secret: dict | None = None) -> tuple[bool, str
 def stale_or_failed(dashboards: list[Dashboard]) -> list[Dashboard]:
     """Dashboards whose latest extract refresh failed (the ones worth surfacing first)."""
     return [d for d in dashboards if d.status == FAILURE]
+
+
+def dashboards_for_table(dashboards: list[Dashboard], table_ref: str) -> list[Dashboard]:
+    """Dashboards that consume `table_ref` (via one of their upstream data sources) — the blast
+    radius of a data problem. Matches the full ref, the bare table name, or a suffix (db/schema
+    qualifiers differ between Tableau and the warehouse)."""
+    full = (table_ref or "").upper()
+    name = full.split(".")[-1]
+    if not name:
+        return []
+    out = []
+    for d in dashboards:
+        for ds in d.datasources:
+            u = str(ds).upper()
+            if u == full or u == name or u.endswith("." + name) or name in u.split("."):
+                out.append(d)
+                break
+    return out
