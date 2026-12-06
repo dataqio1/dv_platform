@@ -196,6 +196,8 @@ class ProfilerService:
                 snap["freshness_loads"] = observation["freshness_loads"]
             if observation.get("upstream_job"):
                 snap["upstream_job"] = observation["upstream_job"]
+            if observation.get("root_cause"):
+                snap["root_cause"] = observation["root_cause"]
             if observation.get("quality_gap"):
                 snap["quality_gap"] = str(observation["quality_gap"])
             if observation.get("query_shape"):
@@ -1147,13 +1149,25 @@ class TableObservabilityService:
             # Surface a failed/running upstream load job on the freshness card, so a stale table
             # explains itself ("upstream job LOAD_X failed") instead of looking like a mystery.
             uj = gaps.get("upstream_job")
-            if uj and uj.get("status") and uj["status"] != "success":
-                note = f"Upstream job {uj.get('job') or 'job'} {uj['status']}"
-                for card in cards:
-                    if card["pillar"] == "freshness":
-                        card["detail"] = f"{card['detail']} · {note}" if card.get("detail") else note
-                        card["upstream_job"] = uj
-                        break
+            rc = gaps.get("root_cause")
+            fresh_card = next((c for c in cards if c["pillar"] == "freshness"), None)
+            uj_bad = bool(uj and uj.get("status") and uj["status"] != "success")
+            fresh_unhealthy = bool(fresh_card and fresh_card.get("status") != "healthy")
+            notes = []
+            if uj_bad:
+                notes.append(f"Upstream job {uj.get('job') or 'job'} {uj['status']}")
+            # Root cause points past the watched box to what actually failed — only worth showing
+            # when there's a freshness problem (don't nag on a healthy table about an old failure).
+            show_rc = bool(rc and rc.get("box") and (uj_bad or fresh_unhealthy))
+            if show_rc:
+                notes.append(f"root cause: upstream box {rc['box']} {rc.get('status') or 'failed'}")
+            if fresh_card and notes:
+                note = " · ".join(notes)
+                fresh_card["detail"] = f"{fresh_card['detail']} · {note}" if fresh_card.get("detail") else note
+                if uj:
+                    fresh_card["upstream_job"] = uj
+                if show_rc:
+                    fresh_card["root_cause"] = rc
             return {
                 "monitor_id": monitor_id,
                 "table_ref": table_ref,
@@ -1582,6 +1596,7 @@ class TableObservabilityService:
             "freshness_source": snap.get("freshness_source"),
             "freshness_cadence_seconds": snap.get("freshness_cadence_seconds"),
             "upstream_job": snap.get("upstream_job"),
+            "root_cause": snap.get("root_cause"),
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001

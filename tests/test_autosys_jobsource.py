@@ -26,6 +26,22 @@ def test_list_boxes_derived_from_runs():
     assert by["LOAD_CUSTOMERS"].status == "failure"
 
 
+def test_root_cause_walks_to_nearest_failed_upstream():
+    boxes = autosys.list_boxes({"boxes": [
+        {"name": "LOAD_ORDERS", "status": "RU", "depends_on": ["STAGE_ORDERS"]},
+        {"name": "STAGE_ORDERS", "status": "SU", "depends_on": ["RAW_LOAD"]},  # fine
+        {"name": "RAW_LOAD", "status": "FA", "depends_on": []},                # the real cause
+    ]})
+    rc = autosys.root_cause(boxes, ["LOAD_ORDERS"])
+    assert rc is not None and rc.name == "RAW_LOAD"
+    # nothing upstream failed → None
+    ok = autosys.list_boxes({"boxes": [
+        {"name": "A", "status": "SU", "depends_on": ["B"]},
+        {"name": "B", "status": "SU", "depends_on": []},
+    ]})
+    assert autosys.root_cause(ok, ["A"]) is None
+
+
 def test_suggest_box_matches_table_name():
     names = ["LOAD_ORDERS", "LOAD_CUSTOMERS", "RAW_STG"]
     assert autosys.suggest_box(names, "DW.GOLD.ORDERS") == "LOAD_ORDERS"

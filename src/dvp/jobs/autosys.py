@@ -267,6 +267,35 @@ def list_boxes(config: dict, secret: dict | None = None) -> list[Box]:
     return out
 
 
+def root_cause(boxes: list[Box], start_names: list[str]) -> Box | None:
+    """Walk the dependency DAG upstream from the watched boxes and return the NEAREST upstream box
+    whose latest run FAILED — the thing to actually fix ("ORDERS is stale because RAW_LOAD failed").
+    BFS by `depends_on`; the start boxes themselves are not candidates. None if nothing upstream
+    failed (or no dependency info)."""
+    from collections import deque
+
+    by_name = {b.name: b for b in boxes}
+    seen = set(start_names)
+    q: deque[str] = deque()
+    for n in start_names:
+        b = by_name.get(n)
+        for up in (b.depends_on if b else []):
+            if up not in seen:
+                seen.add(up)
+                q.append(up)
+    while q:
+        b = by_name.get(q.popleft())
+        if b is None:
+            continue
+        if b.status == FAILURE:
+            return b
+        for up in b.depends_on:
+            if up not in seen:
+                seen.add(up)
+                q.append(up)
+    return None
+
+
 def test_connection(config: dict, secret: dict | None = None) -> tuple[bool, str]:
     """Verify we can reach the Autosys source and report how many boxes were discovered."""
     try:

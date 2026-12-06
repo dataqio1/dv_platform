@@ -621,6 +621,16 @@ class MonitorRunner:
                 "job": focus.job_name, "status": focus.status,
                 "raw_status": focus.raw_status, "end": focus.end,
             }
+        # Dependency root cause: walk the box dependency DAG to the nearest upstream box that
+        # actually FAILED — the real thing to fix when a table is stale (its box may just be waiting
+        # on a failed upstream). Computed here; surfaced by the card only when freshness is unhealthy.
+        try:
+            boxes = autosys.list_boxes(cfg)
+        except Exception:  # noqa: BLE001
+            boxes = []
+        rc = autosys.root_cause(boxes, patterns) if boxes else None
+        if rc is not None:
+            observation["root_cause"] = {"box": rc.name, "status": rc.status, "end": rc.last_end}
         # History for the chart/tooltip: every completed run (job, status, begin/end, duration).
         recs = []
         success_ends = []

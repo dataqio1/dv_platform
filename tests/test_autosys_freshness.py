@@ -128,6 +128,38 @@ def test_autosys_box_and_tasks_watch_all(client):
     assert fresh["upstream_job"]["status"] == "failure"
 
 
+def test_autosys_dependency_root_cause(client):
+    # The dependency DAG lives on the job source (discovered from Autosys). ORDERS's box LOAD_ORDERS
+    # last succeeded days ago (stale) and is waiting on RAW_LOAD, which FAILED. The freshness card
+    # should point at the real root cause (upstream box RAW_LOAD).
+    js = client.post(f"{API}/integrations", json={
+        "provider": "autosys", "name": "prod-autosys",
+        "values": {
+            "base_url": "https://x/ae", "api_token": "t",
+            "runs": [{"job": "LOAD_ORDERS", "status": "SU", "start": "2026-12-01T01:00:00", "end": "2026-12-01T01:30:00"}],
+            "boxes": [
+                {"name": "LOAD_ORDERS", "status": "RU", "depends_on": ["RAW_LOAD"]},
+                {"name": "RAW_LOAD", "status": "FA", "last_end": "2026-12-06T02:00:00"},
+            ],
+        },
+    }).json()["data"]
+    coords = {"database": "DW", "schema": "GOLD", "tables": {"ORDERS": {"columns": COLS, "rows": [{"ID": 1}]}}}
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "c-rc", "auth_method": "none", "coordinates": coords,
+    }).json()["data"]["id"]
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "orders",
+        "scope": {"database": "DW", "schema": "GOLD", "tables": ["ORDERS"]},
+        "alert_policy": {"freshness": {"source": "autosys", "job_source_id": js["id"], "box": "LOAD_ORDERS"}},
+    }).json()["data"]["id"]
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+    _data, fresh = _freshness(client, mid, "DW.GOLD.ORDERS")
+    # stale (last load days ago) AND the root cause is the failed upstream box
+    assert fresh["status"] in ("warning", "critical"), fresh
+    assert fresh.get("root_cause", {}).get("box") == "RAW_LOAD", fresh
+    assert "RAW_LOAD" in (fresh.get("detail") or ""), fresh
+
+
 def test_autosys_no_successful_run_reports_gap(client):
     mid = _monitor_with_runs(client, "RAW", "LOAD_RAW", [
         {"job": "LOAD_RAW", "status": "FA", "start": "2026-12-06T01:00:00", "end": "2026-12-06T01:02:00"},
