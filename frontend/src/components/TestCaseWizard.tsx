@@ -7,6 +7,7 @@ import { Combobox, TablePicker } from "./Combobox";
 import { TableLoadConfigRow, patternToLoadType, type PatternSpecs } from "./TableLoadConfig";
 import { DatasetListPanel, MappingStep, datasetSpec, type ColPair, type Dataset, type Mapping } from "./DatasetMapping";
 import { ScheduleControl } from "./ScheduleControl";
+import { SourceIcon, sourceLabel } from "./SourceIcon";
 
 // In-progress wizard state is held in sessionStorage so navigating away and back
 // (within the session) doesn't lose the form. Cleared on submit or cancel.
@@ -257,7 +258,7 @@ function DataPanel({
     }
   }
 
-  const connOpts = (fileMode ? fileConns : connections).map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }));
+  const connOpts = (fileMode ? fileConns : connections).map((c) => ({ value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }));
   const tableOpts = tables.map((t) => ({ value: t.name, label: t.type === "view" ? `${t.name}  (view)` : t.name }));
   const selectedTables = table.split(/[,\n]/).map((t) => t.trim()).filter(Boolean);
 
