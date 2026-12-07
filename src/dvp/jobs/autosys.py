@@ -296,6 +296,108 @@ def root_cause(boxes: list[Box], start_names: list[str]) -> Box | None:
     return None
 
 
+def box_graph(boxes: list[Box], root: str, *, depth: int = 2, max_nodes: int = 200) -> dict:
+    """The dependency neighborhood around `root`: ancestors (what it waits on, via depends_on) and
+    descendants (what waits on it), BFS'd up to `depth` hops each direction, deduped and cycle-safe,
+    capped at `max_nodes`. Returns nodes (with relation + hop distance) and edges (upstream→down)."""
+    from collections import deque
+
+    by_name = {b.name: b for b in boxes}
+    children: dict[str, list[str]] = {}
+    for b in boxes:
+        for up in b.depends_on:
+            children.setdefault(up, []).append(b.name)
+
+    included = {root}
+    relation = {root: "root"}
+    hops = {root: 0}
+
+    def bfs(step) -> None:  # noqa: ANN001 - step(name) -> neighbor names in one direction
+        q = deque([(root, 0)])
+        while q:
+            name, d = q.popleft()
+            if d >= depth:
+                continue
+            for nb in step(name):
+                if nb not in included and len(included) < max_nodes:
+                    included.add(nb)
+                    relation[nb] = "ancestor" if step is _up else "descendant"
+                    hops[nb] = d + 1
+                    q.append((nb, d + 1))
+
+    def _up(name: str) -> list[str]:
+        b = by_name.get(name)
+        return b.depends_on if b else []
+
+    def _down(name: str) -> list[str]:
+        return children.get(name, [])
+
+    if root in by_name:
+        bfs(_up)
+        bfs(_down)
+
+    nodes = [
+        {"name": n, "relation": relation[n], "depth": hops[n],
+         "depends_on": (by_name[n].depends_on if n in by_name else [])}
+        for n in included
+    ]
+    edges = [
+        {"from": up, "to": n}
+        for n in included for up in (by_name[n].depends_on if n in by_name else []) if up in included
+    ]
+    return {"root": root, "nodes": nodes, "edges": edges, "truncated": len(included) >= max_nodes}
+
+
+def day_status(runs: list[JobRun], box: str, day: str) -> dict | None:
+    """The box's LAST run on `day` (YYYY-MM-DD) — status + timing for the tree's per-day view."""
+    same = [r for r in runs if r.job_name == box and (r.end or r.start or "")[:10] == day]
+    if not same:
+        return None
+    last = max(same, key=_sort_key)
+    return {
+        "status": last.status, "raw_status": last.raw_status,
+        "start": last.start, "end": last.end, "exit_code": last.exit_code,
+        "duration_seconds": _duration(last.start, last.end),
+    }
+
+
+def box_history(runs: list[JobRun], box_names: list[str], since: str | None = None,
+                until: str | None = None) -> dict:
+    """Per-box daily series (the LAST run each day): status + completion time + duration — drives the
+    failure heatmap and the completion-time-drift chart. Days are bounded by since/until (YYYY-MM-DD)."""
+    names = set(box_names)
+    per: dict[str, dict[str, dict]] = {n: {} for n in names}
+    for r in runs:
+        if r.job_name not in names:
+            continue
+        key = r.end or r.start or ""
+        d = key[:10]
+        if not d or (since and d < since) or (until and d > until):
+            continue
+        prev = per[r.job_name].get(d)
+        if prev is None or key >= prev["_k"]:
+            per[r.job_name][d] = {
+                "day": d, "status": r.status, "end": r.end,
+                "duration_seconds": _duration(r.start, r.end), "_k": key,
+            }
+    out = {}
+    for n in names:
+        out[n] = [{k: v for k, v in rec.items() if k != "_k"}
+                  for rec in sorted(per[n].values(), key=lambda x: x["day"])]
+    return out
+
+
+def _duration(start: str | None, end: str | None) -> float | None:
+    if not start or not end:
+        return None
+    try:
+        s = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        e = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        return (e - s).total_seconds()
+    except (ValueError, TypeError):
+        return None
+
+
 def test_connection(config: dict, secret: dict | None = None) -> tuple[bool, str]:
     """Verify we can reach the Autosys source and report how many boxes were discovered."""
     try:

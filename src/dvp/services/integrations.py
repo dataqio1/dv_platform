@@ -308,6 +308,51 @@ class IntegrationService:
                     resolved += inc.resolve_by_key(ctx, key)
         return {"opened": opened, "resolved": resolved}
 
+    def _source_cfg(self, ctx: TenantContext, integration_id: str, category: str) -> tuple[dict, dict | None]:
+        with self.store.session(ctx) as s:
+            integ = s.scalar(
+                select(Integration).where(
+                    Integration.id == integration_id, Integration.group_id == ctx.group_id,
+                    Integration.category == category,
+                )
+            )
+            if integ is None:
+                raise NotFoundError(f"{category} not found", details={"id": integration_id})
+            secret = self.secrets.get(ctx, integ.secret_ref) if (integ.secret_ref and self.secrets) else None
+        return (integ.config or {}, secret)
+
+    def autosys_graph(self, ctx: TenantContext, integration_id: str, root: str, day: str,
+                      depth: int = 2) -> dict:
+        """The dependency neighborhood around `root` (ancestors + descendants) with each box's status
+        + last execution ON `day` (YYYY-MM-DD) — for the job-graph tree."""
+        ctx.require(Permission.READ)
+        config, secret = self._source_cfg(ctx, integration_id, "job_source")
+        from dvp.jobs import autosys
+
+        boxes = autosys.list_boxes(config, secret)
+        runs = autosys.job_runs(config, secret)
+        graph = autosys.box_graph(boxes, root, depth=depth)
+        nodes = []
+        for n in graph["nodes"]:
+            nodes.append({**n, "day": autosys.day_status(runs, n["name"], day)})
+        return {"root": root, "day": day, "depth": depth, "truncated": graph["truncated"],
+                "nodes": nodes, "edges": graph["edges"]}
+
+    def autosys_history(self, ctx: TenantContext, integration_id: str, root: str,
+                        since: str | None = None, until: str | None = None, depth: int = 2) -> dict:
+        """Per-box daily run history (status + completion time) across the neighborhood of `root` —
+        for the failure heatmap and completion-time-drift chart."""
+        ctx.require(Permission.READ)
+        config, secret = self._source_cfg(ctx, integration_id, "job_source")
+        from dvp.jobs import autosys
+
+        boxes = autosys.list_boxes(config, secret)
+        runs = autosys.job_runs(config, secret)
+        names = [n["name"] for n in autosys.box_graph(boxes, root, depth=depth)["nodes"]]
+        hist = autosys.box_history(runs, names, since, until)
+        return {"root": root, "since": since, "until": until,
+                "boxes": [{"name": n, "series": hist.get(n, [])} for n in names]}
+
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
         integ = s.scalar(
             select(Integration).where(

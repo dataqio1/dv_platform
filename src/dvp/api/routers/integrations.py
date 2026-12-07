@@ -98,6 +98,32 @@ def check_bi_refreshes(ctx: ContextDep, container: ContainerDep) -> ApiResponse[
     return ApiResponse.ok(_isvc(container).check_bi_refreshes(ctx))
 
 
+@router.get("/{integration_id}/autosys/graph")
+def autosys_graph(
+    integration_id: str, ctx: ContextDep, container: ContainerDep,
+    root: str = Query(description="the box to center the dependency graph on"),
+    day: str | None = Query(default=None, description="YYYY-MM-DD (defaults to today, UTC)"),
+    depth: int = Query(default=2, ge=1, le=6),
+) -> ApiResponse[dict]:
+    """Dependency neighborhood (parents + children) of an Autosys box, with each box's status +
+    last execution on the chosen day — for the job-graph tree."""
+    from datetime import UTC, datetime
+
+    d = day or datetime.now(UTC).date().isoformat()
+    return ApiResponse.ok(_isvc(container).autosys_graph(ctx, integration_id, root, d, depth))
+
+
+@router.get("/{integration_id}/autosys/history")
+def autosys_history(
+    integration_id: str, ctx: ContextDep, container: ContainerDep,
+    root: str = Query(description="center box"),
+    since: str | None = Query(default=None), until: str | None = Query(default=None),
+    depth: int = Query(default=2, ge=1, le=6),
+) -> ApiResponse[dict]:
+    """Per-box daily run history across the neighborhood — failures + completion-time drift."""
+    return ApiResponse.ok(_isvc(container).autosys_history(ctx, integration_id, root, since, until, depth))
+
+
 @router.get("/bi/impact")
 def impacted_dashboards(
     ctx: ContextDep, container: ContainerDep,
