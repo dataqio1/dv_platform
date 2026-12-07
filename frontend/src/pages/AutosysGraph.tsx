@@ -77,43 +77,60 @@ function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) =>
 
 // A realistic sample pipeline shown when no Autosys source is connected yet, so the screen is
 // presentable out of the box. Clearly labeled as sample; dates are relative to today.
+// ~20-box sample pipeline (raw → staging → core load → marts → reports) so the empty-state graph
+// looks full and realistic. Everything connects to the root (LOAD_ORDERS) so the radial layout
+// places it all. [name, deps, status-on-the-day].
+const SAMPLE_SPEC: [string, string[], string][] = [
+  ["RAW_ORDERS", [], "success"], ["RAW_RETURNS", [], "success"],
+  ["RAW_CUSTOMERS", [], "success"], ["RAW_CRM", [], "success"], ["RAW_WEB", [], "success"],
+  ["RAW_PAYMENTS", [], "success"], ["RAW_LEDGER", [], "success"],
+  ["STG_ORDERS", ["RAW_ORDERS", "RAW_RETURNS"], "success"],
+  ["STG_CUSTOMERS", ["RAW_CUSTOMERS", "RAW_CRM", "RAW_WEB"], "success"],
+  ["STG_PAYMENTS", ["RAW_PAYMENTS", "RAW_LEDGER"], "success"],
+  ["LOAD_ORDERS", ["STG_ORDERS", "STG_CUSTOMERS", "STG_PAYMENTS"], "success"],  // root
+  ["DM_SALES_DAILY", ["LOAD_ORDERS"], "success"],
+  ["DM_REVENUE", ["LOAD_ORDERS"], "running"],
+  ["DM_ORDERS_HOURLY", ["LOAD_ORDERS"], "success"],
+  ["DM_CHURN", ["LOAD_ORDERS"], "on_hold"],
+  ["RPT_EXEC_DASH", ["DM_SALES_DAILY", "DM_REVENUE"], "success"],
+  ["RPT_REGIONAL", ["DM_SALES_DAILY"], "success"],
+  ["RPT_FINANCE", ["DM_REVENUE"], "failure"],
+  ["RPT_OPS", ["DM_ORDERS_HOURLY"], "success"],
+  ["RPT_RETENTION", ["DM_CHURN"], "success"],
+];
+
 function buildSample(): { graph: Graph; history: HistorySeries[] } {
   const d = (off: number) => new Date(Date.now() - off * 86_400_000).toISOString().slice(0, 10);
-  const t = (off: number, hh: number, mm: number) =>
-    `${d(off)}T${String(hh).padStart(2, "0")}:${String(Math.max(0, mm)).padStart(2, "0")}:00Z`;
-  const node = (name: string, relation: AutosysBoxNode["relation"], depth: number, deps: string[], status: string, mm: number): AutosysBoxNode => ({
-    name, relation, depth, depends_on: deps,
-    day: {
-      status, raw_status: status === "success" ? "SU" : status === "failure" ? "FA" : "RU",
-      start: t(0, 1, mm - 8), end: status === "running" ? null : t(0, 1, mm),
-      exit_code: status === "failure" ? 1 : 0, duration_seconds: 480,
-    },
+  const t = (off: number, mm: number) => `${d(off)}T01:${String(Math.max(0, mm)).padStart(2, "0")}:00Z`;
+  const root = "LOAD_ORDERS";
+  const mmFor = (n: string) => n.startsWith("RAW_") ? 5 : n.startsWith("STG_") ? 13 : n.startsWith("LOAD_") ? 25 : n.startsWith("DM_") ? 40 : 55;
+  const relFor = (n: string): AutosysBoxNode["relation"] =>
+    n === root ? "root" : (n.startsWith("DM_") || n.startsWith("RPT_")) ? "descendant" : "ancestor";
+  const rawOf = (s: string) => s === "success" ? "SU" : s === "failure" ? "FA" : s === "running" ? "RU" : "OH";
+
+  const nodes: AutosysBoxNode[] = SAMPLE_SPEC.map(([name, deps, status]) => {
+    const mm = mmFor(name);
+    return {
+      name, relation: relFor(name), depth: 0, depends_on: deps,
+      day: {
+        status, raw_status: rawOf(status),
+        start: t(0, mm - 8), end: status === "running" ? null : t(0, mm),
+        exit_code: status === "failure" ? 1 : 0, duration_seconds: 480,
+      },
+    };
   });
-  const graph: Graph = {
-    root: "LOAD_ORDERS", day: d(0), depth: 2, truncated: false,
-    nodes: [
-      node("RAW_INGEST", "ancestor", 2, [], "success", 8),
-      node("STG_ORDERS", "ancestor", 1, ["RAW_INGEST"], "success", 14),
-      node("STG_CUSTOMERS", "ancestor", 1, ["RAW_INGEST"], "success", 16),
-      node("LOAD_ORDERS", "root", 0, ["STG_ORDERS", "STG_CUSTOMERS"], "success", 25),
-      node("DM_ORDERS_DAILY", "descendant", 1, ["LOAD_ORDERS"], "success", 40),
-      node("REPORT_SALES", "descendant", 2, ["DM_ORDERS_DAILY"], "running", 55),
-    ],
-    edges: [
-      { from: "RAW_INGEST", to: "STG_ORDERS" }, { from: "RAW_INGEST", to: "STG_CUSTOMERS" },
-      { from: "STG_ORDERS", to: "LOAD_ORDERS" }, { from: "STG_CUSTOMERS", to: "LOAD_ORDERS" },
-      { from: "LOAD_ORDERS", to: "DM_ORDERS_DAILY" }, { from: "DM_ORDERS_DAILY", to: "REPORT_SALES" },
-    ],
-  };
-  const fails: Record<string, number[]> = { LOAD_ORDERS: [4], STG_ORDERS: [9] };  // a couple of red cells
-  const history: HistorySeries[] = graph.nodes.map((n) => ({
-    name: n.name,
+  const edges = SAMPLE_SPEC.flatMap(([name, deps]) => deps.map((up) => ({ from: up, to: name })));
+  const graph: Graph = { root, day: d(0), depth: 3, truncated: false, nodes, edges };
+
+  const fails: Record<string, number[]> = { RPT_FINANCE: [3, 8], DM_REVENUE: [6], STG_PAYMENTS: [10] };
+  const history: HistorySeries[] = SAMPLE_SPEC.map(([name]) => ({
+    name,
     series: Array.from({ length: 14 }, (_, i) => {
       const off = 13 - i;
-      const failed = (fails[n.name] ?? []).includes(off);
-      const mm = 25 + ((off * 7) % 9) - 4;  // gentle completion-time drift
+      const failed = (fails[name] ?? []).includes(off);
+      const mm = mmFor(name) + ((off * 7) % 9) - 4;  // gentle completion-time drift
       return { day: d(off), status: failed ? "failure" : "success",
-               end: failed ? null : t(off, 1, mm), duration_seconds: 480 };
+               end: failed ? null : t(off, mm), duration_seconds: 480 };
     }),
   }));
   return { graph, history };
