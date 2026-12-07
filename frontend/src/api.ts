@@ -512,7 +512,7 @@ export const api = {
     }>("GET", "/compares/active"),
   // Observability monitor runs in flight (for the bell, alongside compares).
   activeMonitorRuns: () =>
-    call<{ id: string; monitor_id: string; name: string; started_at: string | null }[]>("GET", "/monitors:active"),
+    call<{ id: string; monitor_id: string; name: string; started_at: string | null; status: string; error: string | null; progress: { done: number | null; total: number | null; table: string | null } }[]>("GET", "/monitors:active"),
   // Column mapping. mode "fuzzy" (names, instant) or "deep" (samples data, probabilistic).
   // Key detection is opt-in — pass detectKey=true, or call detectKeys.
   suggestMapping: (source: Record<string, unknown>, target: Record<string, unknown>, detectKey = false, mode: "fuzzy" | "deep" = "fuzzy") =>

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from dvp.connectors.base import TableRef
 from dvp.core.errors import NotFoundError
@@ -162,7 +162,8 @@ class MonitorRunner:
         marker_id = None
         try:
             marker = MonitorRun(org_id=ctx.org_id, group_id=ctx.group_id, monitor_id=monitor_id,
-                                table_ref=None, status="running", started_at=now)
+                                table_ref=None, status="running", started_at=now,
+                                ruleset_snapshot={"total": len(tables), "done": 0, "table": None})
             with self.store.session(ctx) as s:
                 s.add(marker)
                 s.flush()
@@ -257,7 +258,10 @@ class MonitorRunner:
                 }
             )
             summary["rules_evaluated"] += rcount
-        # Done → clear the in-flight marker (a crash leaves it, but the bell filters stale markers).
+            # Advance the in-flight marker so the bell can show "profiling N/total · <table>".
+            if marker_id:
+                self._set_marker_progress(ctx, marker_id, done=len(summary["tables"]), total=len(tables), table=name)
+        # Done → clear the in-flight marker (a crash leaves it "running"; active_runs reaps it).
         if marker_id:
             try:
                 with self.store.session(ctx) as s:
@@ -268,28 +272,62 @@ class MonitorRunner:
                 _log.warning("monitor_run_marker_cleanup_failed", exc_info=True)
         return summary
 
+    def _set_marker_progress(self, ctx, marker_id: str, *, done: int, total: int, table: str | None) -> None:  # noqa: ANN001
+        try:
+            with self.store.session(ctx) as s:
+                m = s.get(MonitorRun, marker_id)
+                if m is not None:
+                    m.ruleset_snapshot = {"total": total, "done": done, "table": table}
+        except Exception:  # noqa: BLE001 - progress is best-effort, never break the run
+            pass
+
     def active_runs(self, ctx: TenantContext) -> list[dict]:
-        """Observability monitor runs in flight (for the top-bar bell) — the short-lived markers
-        written by run_monitor. Stale markers (a crashed/killed run) are filtered out by age."""
+        """Observability monitor runs for the top-bar bell: the short-lived markers written by
+        run_monitor, with live progress (done/total/table). A marker still "running" past the reap
+        cutoff is a crashed/killed run — it's marked failed (reaper) so it shows as failed, not a
+        phantom in-flight run. Recently-failed runs stay briefly so the bell can flash them."""
         ctx.require(Permission.READ)
-        cutoff = datetime.now(UTC) - timedelta(minutes=30)
+        now = datetime.now(UTC)
+        run_cutoff = now - timedelta(minutes=30)   # drop markers older than this entirely
+        reap_cutoff = now - timedelta(minutes=10)   # a "running" marker older than this = crashed
+        fail_cutoff = now - timedelta(minutes=3)    # show a failure for a few minutes, then let it age out
         with self.store.session(ctx) as s:
+            stale = s.scalars(
+                select(MonitorRun).where(
+                    MonitorRun.group_id == ctx.group_id, MonitorRun.status == "running",
+                    MonitorRun.table_ref.is_(None), MonitorRun.started_at < reap_cutoff,
+                )
+            ).all()
+            for m in stale:
+                m.status = "failed"
+                m.error = m.error or "run did not complete"
+                m.finished_at = now
+            s.flush()
             rows = s.execute(
-                select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.started_at, Monitor.name)
+                select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.started_at,
+                       MonitorRun.status, MonitorRun.error, MonitorRun.ruleset_snapshot, Monitor.name)
                 .join(Monitor, Monitor.id == MonitorRun.monitor_id)
                 .where(
                     MonitorRun.group_id == ctx.group_id,
-                    MonitorRun.status == "running",
                     MonitorRun.table_ref.is_(None),
-                    MonitorRun.started_at >= cutoff,
+                    or_(
+                        and_(MonitorRun.status == "running", MonitorRun.started_at >= run_cutoff),
+                        and_(MonitorRun.status == "failed", MonitorRun.finished_at >= fail_cutoff),
+                    ),
                 )
                 .order_by(MonitorRun.started_at.asc())
             ).all()
-        return [
-            {"id": r.id, "monitor_id": r.monitor_id, "name": r.name or "monitor",
-             "started_at": r.started_at.isoformat() if r.started_at else None}
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            snap = r.ruleset_snapshot if isinstance(r.ruleset_snapshot, dict) else {}
+            out.append({
+                "id": r.id, "monitor_id": r.monitor_id, "name": r.name or "monitor",
+                "started_at": r.started_at.isoformat() if r.started_at else None,
+                "status": r.status,
+                "progress": {"done": snap.get("done"), "total": snap.get("total"), "table": snap.get("table")},
+                "error": r.error,
+            })
+        return out
 
     # ----- internals -----
     # ----- sample-based rule generation + dry-run (no persistence) -----
