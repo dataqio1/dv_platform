@@ -9,51 +9,69 @@ import { fmtDateTime, hourOfDayInTz } from "../tz";
 
 type HistorySeries = { name: string; series: { day: string; status: string; end: string | null; duration_seconds: number | null }[] };
 
-const STATUS_DOT: Record<string, string> = {
-  success: "bg-emerald-500", failure: "bg-rose-500", running: "bg-sky-500",
-  on_hold: "bg-amber-400", inactive: "bg-slate-300",
+// Node fill by status (SVG hex, not tailwind classes).
+const FILL: Record<string, string> = {
+  success: "#34d399", failure: "#f43f5e", running: "#38bdf8", on_hold: "#fbbf24", inactive: "#cbd5e1",
 };
-const STATUS_PILL: Record<string, string> = {
-  success: "bg-emerald-50 text-emerald-700", failure: "bg-rose-50 text-rose-700",
-  running: "bg-sky-50 text-sky-700", on_hold: "bg-amber-50 text-amber-700",
-};
+const LEGEND: [string, string][] = [["success", "#34d399"], ["failure", "#f43f5e"], ["running", "#38bdf8"], ["on hold", "#fbbf24"]];
 
 function tooltip(n: AutosysBoxNode): string {
-  if (!n.day) return "no run on this day";
+  if (!n.day) return `${n.name}\nno run on this day`;
   const d = n.day;
-  const dur = d.duration_seconds != null ? ` · ${Math.round(d.duration_seconds / 60)}m` : "";
-  return `${d.status}${dur}\n${d.start ?? "?"} → ${d.end ?? "?"}\nexit ${d.exit_code ?? "—"} · ${d.raw_status ?? ""}`;
+  const dur = d.duration_seconds != null ? `${Math.round(d.duration_seconds / 60)}m` : "—";
+  return `${n.name}\n${d.status} · ${dur}\nstart ${d.start ? fmtDateTime(d.start) : "?"}\nend ${d.end ? fmtDateTime(d.end) : "running"}\nexit ${d.exit_code ?? "—"} · ${d.raw_status ?? ""}`;
 }
 
-function Row({ n, root }: { n: AutosysBoxNode; root?: boolean }) {
-  const st = n.day?.status ?? "unknown";
-  return (
-    <span className={`inline-flex items-center gap-2 rounded-md px-2 py-1 ${root ? "bg-teal/10 ring-1 ring-teal/30" : ""}`} title={tooltip(n)}>
-      <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[st] ?? "bg-slate-300"}`} />
-      <span className={`text-sm ${root ? "font-semibold text-navy" : "text-slate-700"}`}>{n.name}</span>
-      {n.day?.end && <span className="text-[11px] text-slate-400">{fmtDateTime(n.day.end)}</span>}
-      <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${STATUS_PILL[st] ?? "bg-slate-100 text-slate-500"}`}>{st}</span>
-    </span>
-  );
+// Radial layout: root at the center, neighbors fanned out by hop distance, each subtree getting its
+// own angular wedge. Undirected for layout (so parents + children both radiate), deduped/cycle-safe.
+function layoutRadial(graph: Graph): { pos: Map<string, { x: number; y: number }>; minX: number; maxX: number; minY: number; maxY: number } {
+  const adj = new Map<string, string[]>();
+  graph.nodes.forEach((n) => adj.set(n.name, []));
+  for (const e of graph.edges) { adj.get(e.from)?.push(e.to); adj.get(e.to)?.push(e.from); }
+  const pos = new Map<string, { x: number; y: number }>();
+  const seen = new Set<string>();
+  const RING = 130;
+  const place = (name: string, depth: number, a0: number, a1: number): void => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const ang = (a0 + a1) / 2, r = depth * RING;
+    pos.set(name, { x: Math.cos(ang) * r, y: Math.sin(ang) * r });
+    const kids = (adj.get(name) ?? []).filter((k) => !seen.has(k));
+    const step = (a1 - a0) / Math.max(1, kids.length);
+    kids.forEach((k, i) => place(k, depth + 1, a0 + i * step, a0 + (i + 1) * step));
+  };
+  place(graph.root, 0, -Math.PI / 2, (3 * Math.PI) / 2);
+  graph.nodes.forEach((n) => { if (!pos.has(n.name)) pos.set(n.name, { x: 0, y: 0 }); });
+  let minX = 0, maxX = 0, minY = 0, maxY = 0;
+  pos.forEach((p) => { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); });
+  return { pos, minX, maxX, minY, maxY };
 }
 
-// One side of the tree (upstream or downstream), recursively, deduped + cycle-safe.
-function Branch({ name, dir, byName, adj, seen }: {
-  name: string; dir: "up" | "down";
-  byName: Map<string, AutosysBoxNode>; adj: (n: string) => string[]; seen: Set<string>;
-}) {
-  const node = byName.get(name);
-  if (!node) return null;
-  if (seen.has(name)) {
-    return <div className="py-0.5 pl-3 text-slate-400"><Row n={node} /> <span className="text-[10px]">(shown above)</span></div>;
-  }
-  const next = new Set(seen).add(name);
-  const kids = adj(name);
+function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) => void }) {
+  const { pos, minX, maxX, minY, maxY } = useMemo(() => layoutRadial(graph), [graph]);
+  const PAD = 110;
+  const vb = `${minX - PAD} ${minY - PAD} ${(maxX - minX) + 2 * PAD} ${(maxY - minY) + 2 * PAD}`;
   return (
-    <div className="border-l border-slate-200 pl-3">
-      <div className="py-0.5"><Row n={node} /></div>
-      {kids.map((k) => <Branch key={k} name={k} dir={dir} byName={byName} adj={adj} seen={next} />)}
-    </div>
+    <svg viewBox={vb} className="mx-auto block w-full" style={{ maxHeight: 560 }} role="img" aria-label="Autosys dependency graph">
+      {graph.edges.map((e, i) => {
+        const a = pos.get(e.from), b = pos.get(e.to);
+        return a && b ? <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#cbd5e1" strokeWidth={1.5} /> : null;
+      })}
+      {graph.nodes.map((n) => {
+        const p = pos.get(n.name);
+        if (!p) return null;
+        const st = n.day?.status ?? "unknown";
+        const isRoot = n.name === graph.root;
+        const r = isRoot ? 13 : 9;
+        return (
+          <g key={n.name} transform={`translate(${p.x},${p.y})`} className="cursor-pointer" onClick={() => onSelect(n.name)}>
+            <title>{tooltip(n)}</title>
+            <circle r={r} fill={FILL[st] ?? "#94a3b8"} stroke={isRoot ? "#0d9488" : "#ffffff"} strokeWidth={isRoot ? 3 : 1.5} />
+            <text y={-r - 5} textAnchor="middle" style={{ fontSize: 11, fill: isRoot ? "#0f172a" : "#475569", fontWeight: isRoot ? 600 : 400 }}>{n.name}</text>
+          </g>
+        );
+      })}
+    </svg>
   );
 }
 
@@ -183,17 +201,7 @@ export default function AutosysGraph() {
     return { days: [...daySet].sort(), statusGrid: grid, rootPoints: pts };
   }, [history, box, graph]);
 
-  const { byName, parents, children } = useMemo(() => {
-    const bn = new Map((graph?.nodes ?? []).map((n) => [n.name, n]));
-    const up: Record<string, string[]> = {}, down: Record<string, string[]> = {};
-    for (const e of graph?.edges ?? []) {
-      (up[e.to] ||= []).push(e.from);     // e.to depends on e.from → from is upstream parent
-      (down[e.from] ||= []).push(e.to);
-    }
-    return { byName: bn, parents: (n: string) => up[n] ?? [], children: (n: string) => down[n] ?? [] };
-  }, [graph]);
-
-  const rootNode = graph ? byName.get(graph.root) : null;
+  const rootNode = graph ? graph.nodes.find((n) => n.name === graph.root) ?? null : null;
 
   return (
     <div className="space-y-5">
@@ -249,17 +257,17 @@ export default function AutosysGraph() {
       ) : (
         <>
           {graph.truncated && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">Graph truncated — increase depth carefully or start from a more specific box.</p>}
-          <Card className="space-y-4 p-4">
-            <div>
-              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">▲ Upstream — what {graph.root} waits on</div>
-              {parents(graph.root).length === 0 ? <p className="pl-3 text-xs text-slate-400">no upstream dependencies</p> :
-                parents(graph.root).map((p) => <Branch key={p} name={p} dir="up" byName={byName} adj={parents} seen={new Set([graph.root])} />)}
-            </div>
-            <div className="border-y border-slate-100 py-2"><Row n={rootNode} root /></div>
-            <div>
-              <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">▼ Downstream — what waits on {graph.root}</div>
-              {children(graph.root).length === 0 ? <p className="pl-3 text-xs text-slate-400">nothing depends on this box</p> :
-                children(graph.root).map((c) => <Branch key={c} name={c} dir="down" byName={byName} adj={children} seen={new Set([graph.root])} />)}
+          <Card className="p-3">
+            <GraphView graph={graph} onSelect={(b) => setBox(b)} />
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-1 pt-2 text-[11px] text-slate-400">
+              <span>Status on {graph.day} · click a box to re-center · hover for run details</span>
+              <span className="flex items-center gap-3">
+                {LEGEND.map(([label, c]) => (
+                  <span key={label} className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ background: c }} />{label}
+                  </span>
+                ))}
+              </span>
             </div>
           </Card>
 
