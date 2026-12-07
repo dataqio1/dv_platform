@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import type { AutosysBoxNode, AutosysGraph as Graph, Integration } from "../types";
@@ -14,13 +14,6 @@ const FILL: Record<string, string> = {
   success: "#34d399", failure: "#f43f5e", running: "#38bdf8", on_hold: "#fbbf24", inactive: "#cbd5e1",
 };
 const LEGEND: [string, string][] = [["success", "#34d399"], ["failure", "#f43f5e"], ["running", "#38bdf8"], ["on hold", "#fbbf24"]];
-
-function tooltip(n: AutosysBoxNode): string {
-  if (!n.day) return `${n.name}\nno run on this day`;
-  const d = n.day;
-  const dur = d.duration_seconds != null ? `${Math.round(d.duration_seconds / 60)}m` : "—";
-  return `${n.name}\n${d.status} · ${dur}\nstart ${d.start ? fmtDateTime(d.start) : "?"}\nend ${d.end ? fmtDateTime(d.end) : "running"}\nexit ${d.exit_code ?? "—"} · ${d.raw_status ?? ""}`;
-}
 
 // Radial layout: root at the center, neighbors fanned out by hop distance, each subtree getting its
 // own angular wedge. Undirected for layout (so parents + children both radiate), deduped/cycle-safe.
@@ -47,31 +40,119 @@ function layoutRadial(graph: Graph): { pos: Map<string, { x: number; y: number }
   return { pos, minX, maxX, minY, maxY };
 }
 
-function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) => void }) {
-  const { pos, minX, maxX, minY, maxY } = useMemo(() => layoutRadial(graph), [graph]);
-  const PAD = 110;
-  const vb = `${minX - PAD} ${minY - PAD} ${(maxX - minX) + 2 * PAD} ${(maxY - minY) + 2 * PAD}`;
+function NodeTooltip({ n, x, y }: { n: AutosysBoxNode; x: number; y: number }) {
+  const color = FILL[n.day?.status ?? "unknown"] ?? "#94a3b8";
+  const dur = n.day?.duration_seconds != null ? `${Math.round(n.day.duration_seconds / 60)}m` : "—";
   return (
-    <svg viewBox={vb} className="mx-auto block w-full" style={{ maxHeight: 560 }} role="img" aria-label="Autosys dependency graph">
-      {graph.edges.map((e, i) => {
-        const a = pos.get(e.from), b = pos.get(e.to);
-        return a && b ? <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#cbd5e1" strokeWidth={1.5} /> : null;
-      })}
-      {graph.nodes.map((n) => {
-        const p = pos.get(n.name);
-        if (!p) return null;
-        const st = n.day?.status ?? "unknown";
-        const isRoot = n.name === graph.root;
-        const r = isRoot ? 13 : 9;
-        return (
-          <g key={n.name} transform={`translate(${p.x},${p.y})`} className="cursor-pointer" onClick={() => onSelect(n.name)}>
-            <title>{tooltip(n)}</title>
-            <circle r={r} fill={FILL[st] ?? "#94a3b8"} stroke={isRoot ? "#0d9488" : "#ffffff"} strokeWidth={isRoot ? 3 : 1.5} />
-            <text y={-r - 5} textAnchor="middle" style={{ fontSize: 11, fill: isRoot ? "#0f172a" : "#475569", fontWeight: isRoot ? 600 : 400 }}>{n.name}</text>
-          </g>
-        );
-      })}
-    </svg>
+    <div style={{ position: "fixed", left: x + 14, top: y + 14, zIndex: 50 }}
+      className="pointer-events-none w-64 rounded-lg border border-slate-200 bg-white p-3 text-xs shadow-xl">
+      <div className="mb-1 flex items-center gap-2">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
+        <span className="font-semibold text-navy">{n.name}</span>
+      </div>
+      {n.day ? (
+        <div className="space-y-0.5 text-slate-600">
+          <div><span className="text-slate-400">status </span>{n.day.status}{n.day.raw_status ? ` (${n.day.raw_status})` : ""}</div>
+          <div><span className="text-slate-400">start </span>{n.day.start ? fmtDateTime(n.day.start) : "—"}</div>
+          <div><span className="text-slate-400">end </span>{n.day.end ? fmtDateTime(n.day.end) : "running…"}</div>
+          <div><span className="text-slate-400">duration </span>{dur} · <span className="text-slate-400">exit </span>{n.day.exit_code ?? "—"}</div>
+        </div>
+      ) : <p className="text-slate-400">no run on this day</p>}
+      {n.depends_on.length > 0 && (
+        <div className="mt-1.5 border-t border-slate-100 pt-1.5 text-slate-500">
+          <span className="text-slate-400">waits on </span>{n.depends_on.join(", ")}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) => void }) {
+  const layout = useMemo(() => layoutRadial(graph), [graph]);
+  const PAD = 110;
+  const initVb = useMemo(
+    () => ({ x: layout.minX - PAD, y: layout.minY - PAD, w: (layout.maxX - layout.minX) + 2 * PAD, h: (layout.maxY - layout.minY) + 2 * PAD }),
+    [layout],
+  );
+  const svgRef = useRef<SVGSVGElement>(null);
+  const pan = useRef<{ x: number; y: number } | null>(null);
+  const moved = useRef(false);
+  const [vb, setVb] = useState(initVb);
+  const [hover, setHover] = useState<{ n: AutosysBoxNode; x: number; y: number } | null>(null);
+
+  useEffect(() => setVb(initVb), [initVb]);
+
+  // Wheel zoom toward the cursor (non-passive listener so we can stop the page from scrolling).
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      setVb((v) => {
+        const px = v.x + ((e.clientX - rect.left) / rect.width) * v.w;
+        const py = v.y + ((e.clientY - rect.top) / rect.height) * v.h;
+        const w = Math.min(Math.max(v.w * (e.deltaY > 0 ? 1.1 : 0.9), initVb.w / 6), initVb.w * 3);
+        const h = w * (v.h / v.w);
+        return { x: px - (px - v.x) * (w / v.w), y: py - (py - v.y) * (h / v.h), w, h };
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [initVb]);
+
+  const onDown = (e: { clientX: number; clientY: number }) => { pan.current = { x: e.clientX, y: e.clientY }; moved.current = false; };
+  const onMove = (e: { clientX: number; clientY: number }) => {
+    if (!pan.current || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const dx = e.clientX - pan.current.x, dy = e.clientY - pan.current.y;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved.current = true;
+    pan.current = { x: e.clientX, y: e.clientY };
+    setVb((v) => ({ ...v, x: v.x - dx * (v.w / rect.width), y: v.y - dy * (v.h / rect.height) }));
+  };
+  const zoom = (f: number) => setVb((v) => {
+    const w = Math.min(Math.max(v.w * f, initVb.w / 6), initVb.w * 3);
+    const h = w * (v.h / v.w);
+    return { x: v.x + (v.w - w) / 2, y: v.y + (v.h - h) / 2, w, h };
+  });
+  const btn = "grid h-7 w-7 place-items-center rounded-md border border-slate-200 bg-white text-base leading-none text-slate-600 shadow-sm hover:bg-slate-50";
+
+  return (
+    <div className="relative">
+      <div className="absolute right-2 top-2 z-10 flex flex-col gap-1">
+        <button className={btn} title="Zoom in" onClick={() => zoom(0.8)}>+</button>
+        <button className={btn} title="Zoom out" onClick={() => zoom(1.25)}>−</button>
+        <button className={btn} title="Reset view" onClick={() => setVb(initVb)}>⤢</button>
+      </div>
+      <svg ref={svgRef} viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+        className="block w-full cursor-grab active:cursor-grabbing" style={{ maxHeight: 560, touchAction: "none" }}
+        role="img" aria-label="Autosys dependency graph"
+        onMouseDown={onDown} onMouseMove={onMove} onMouseUp={() => { pan.current = null; }}
+        onMouseLeave={() => { pan.current = null; setHover(null); }}>
+        {graph.edges.map((e, i) => {
+          const a = layout.pos.get(e.from), b = layout.pos.get(e.to);
+          return a && b ? <line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#cbd5e1" strokeWidth={1.5} /> : null;
+        })}
+        {graph.nodes.map((n) => {
+          const p = layout.pos.get(n.name);
+          if (!p) return null;
+          const st = n.day?.status ?? "unknown";
+          const isRoot = n.name === graph.root;
+          const r = isRoot ? 13 : 9;
+          return (
+            <g key={n.name} transform={`translate(${p.x},${p.y})`} className="cursor-pointer"
+              onMouseEnter={(e) => setHover({ n, x: e.clientX, y: e.clientY })}
+              onMouseMove={(e) => setHover((h) => (h && h.n.name === n.name ? { n, x: e.clientX, y: e.clientY } : h))}
+              onMouseLeave={() => setHover((h) => (h && h.n.name === n.name ? null : h))}
+              onClick={() => { if (!moved.current) onSelect(n.name); }}>
+              <circle r={r} fill={FILL[st] ?? "#94a3b8"} stroke={isRoot ? "#0d9488" : "#ffffff"} strokeWidth={isRoot ? 3 : 1.5} />
+              <text y={-r - 5} textAnchor="middle" style={{ fontSize: 11, fill: isRoot ? "#0f172a" : "#475569", fontWeight: isRoot ? 600 : 400 }}>{n.name}</text>
+            </g>
+          );
+        })}
+      </svg>
+      {hover && <NodeTooltip n={hover.n} x={hover.x} y={hover.y} />}
+    </div>
   );
 }
 
