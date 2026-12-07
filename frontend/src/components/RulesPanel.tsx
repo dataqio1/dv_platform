@@ -235,6 +235,7 @@ export function RulesPanel({
   refreshSignal?: number;
 }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
+  const [open, setOpen] = useState(true); // the whole panel is minimizable
   const [adding, setAdding] = useState(false);
   const [genOpen, setGenOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -294,17 +295,26 @@ export function RulesPanel({
 
   return (
     <Card className="p-5">
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-navy">Data Quality Rules</h3>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" onClick={() => { setGenOpen(!genOpen); setAdding(false); }}>
-            {genOpen ? "Close" : "✨ Generate from sample"}
-          </Button>
-          <Button variant={adding ? "ghost" : "primary"} onClick={() => { setAdding(!adding); setGenOpen(false); }}>
-            {adding ? "Close" : "+ Add rule"}
-          </Button>
-        </div>
+      <div className="flex items-center justify-between">
+        <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 text-sm font-semibold text-navy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className={`h-4 w-4 text-slate-400 transition-transform ${open ? "rotate-90" : ""}`}>
+            <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Data Quality Rules
+          {rules && <span className="text-xs font-normal text-slate-400">({rules.length})</span>}
+        </button>
+        {open && (
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => { setGenOpen(!genOpen); setAdding(false); }}>
+              {genOpen ? "Close" : "✨ Generate from sample"}
+            </Button>
+            <Button variant={adding ? "ghost" : "primary"} onClick={() => { setAdding(!adding); setGenOpen(false); }}>
+              {adding ? "Close" : "+ Add rule"}
+            </Button>
+          </div>
+        )}
       </div>
+      {open && (<div className="mt-3">
 
       {genOpen && (
         <GenerateFromSample monitorId={monitorId} tableRef={tableRef}
@@ -387,6 +397,7 @@ export function RulesPanel({
           ))}
         </div>
       )}
+      </div>)}
     </Card>
   );
 }
