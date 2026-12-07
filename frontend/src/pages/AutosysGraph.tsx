@@ -5,7 +5,17 @@ import type { AutosysBoxNode, AutosysGraph as Graph, Integration } from "../type
 import { Card, Field, Spinner } from "../components/ui";
 import { Combobox } from "../components/Combobox";
 import { TrendChart } from "../components/TrendChart";
-import { fmtDateTime, hourOfDayInTz } from "../tz";
+import { appTz, fmtDateTime, hourOfDayInTz } from "../tz";
+
+// Compact HH:MM in the user's timezone — for the last-exec label under each node.
+const clock = (iso: string | null | undefined): string => {
+  if (!iso) return "";
+  try {
+    return new Intl.DateTimeFormat("en-GB", { timeZone: appTz(), hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso));
+  } catch {
+    return "";
+  }
+};
 
 type HistorySeries = { name: string; series: { day: string; status: string; end: string | null; duration_seconds: number | null }[] };
 
@@ -146,7 +156,10 @@ function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) =>
               onMouseLeave={() => setHover((h) => (h && h.n.name === n.name ? null : h))}
               onClick={() => { if (!moved.current) onSelect(n.name); }}>
               <circle r={r} fill={FILL[st] ?? "#94a3b8"} stroke={isRoot ? "#0d9488" : "#ffffff"} strokeWidth={isRoot ? 3 : 1.5} />
-              <text y={-r - 5} textAnchor="middle" style={{ fontSize: 11, fill: isRoot ? "#0f172a" : "#475569", fontWeight: isRoot ? 600 : 400 }}>{n.name}</text>
+              <text y={-r - 6} textAnchor="middle" style={{ fontSize: 11, fill: isRoot ? "#0f172a" : "#475569", fontWeight: isRoot ? 600 : 400 }}>{n.name}</text>
+              <text y={r + 13} textAnchor="middle" style={{ fontSize: 9, fill: "#94a3b8" }}>
+                {n.day ? (n.day.end ? clock(n.day.end) : "running") : "—"}
+              </text>
             </g>
           );
         })}
