@@ -122,8 +122,11 @@ export default function AutosysGraph() {
 
   useEffect(() => {
     api.listIntegrations("job_source").then((r) => {
-      setSources(r.data);
-      if (!sourceId && r.data[0]) setSourceId(r.data[0].id);
+      // Defensive: only Autosys job sources belong here — never a notification channel, even if a
+      // stale backend ignores the category filter. With none, the screen shows the sample.
+      const js = r.data.filter((i) => i.category === "job_source");
+      setSources(js);
+      if (!sourceId && js[0]) setSourceId(js[0].id);
     }).catch(() => undefined).finally(() => setSourcesLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -115,7 +115,7 @@ export function ConfigureChecks({
   const [jobSources, setJobSources] = useState<{ id: string; name: string }[]>([]);
   useEffect(() => {
     if (value.freshness.source !== "autosys") return;
-    api.listIntegrations("job_source").then((r) => setJobSources(r.data)).catch(() => undefined);
+    api.listIntegrations("job_source").then((r) => setJobSources(r.data.filter((i) => i.category === "job_source"))).catch(() => undefined);
   }, [value.freshness.source]);
 
   const infer = async () => {
