@@ -4,7 +4,10 @@ import { api } from "../api";
 import type { AutosysBoxNode, AutosysGraph as Graph, Integration } from "../types";
 import { Card, Field, Spinner } from "../components/ui";
 import { Combobox } from "../components/Combobox";
-import { fmtDateTime } from "../tz";
+import { TrendChart } from "../components/TrendChart";
+import { fmtDateTime, hourOfDayInTz } from "../tz";
+
+type HistorySeries = { name: string; series: { day: string; status: string; end: string | null; duration_seconds: number | null }[] };
 
 const STATUS_DOT: Record<string, string> = {
   success: "bg-emerald-500", failure: "bg-rose-500", running: "bg-sky-500",
@@ -63,8 +66,10 @@ export default function AutosysGraph() {
   const [day, setDay] = useState(params.get("day") ?? "");
   const [depth, setDepth] = useState(Number(params.get("depth") ?? 2));
   const [graph, setGraph] = useState<Graph | null>(null);
+  const [history, setHistory] = useState<HistorySeries[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const WINDOW = 14;
 
   useEffect(() => {
     api.listIntegrations("job_source").then((r) => {
@@ -95,6 +100,29 @@ export default function AutosysGraph() {
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceId, box, day, depth]);
+
+  useEffect(() => {
+    if (!sourceId || !box) { setHistory(null); return; }
+    const since = new Date(Date.now() - WINDOW * 86400000).toISOString().slice(0, 10);
+    api.autosysHistory(sourceId, box, { since, depth })
+      .then((r) => setHistory(r.data.boxes)).catch(() => setHistory(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceId, box, depth]);
+
+  const { days, statusGrid, rootPoints } = useMemo(() => {
+    const h = history ?? [];
+    const daySet = new Set<string>();
+    const grid: Record<string, Record<string, string>> = {};
+    for (const b of h) {
+      grid[b.name] = {};
+      for (const r of b.series) { daySet.add(r.day); grid[b.name][r.day] = r.status; }
+    }
+    const root = h.find((b) => b.name === box);
+    const pts = (root?.series ?? [])
+      .filter((r) => r.end)
+      .map((r) => ({ ts: r.day, value: hourOfDayInTz(new Date(r.end as string)), anomaly: r.status === "failure" }));
+    return { days: [...daySet].sort(), statusGrid: grid, rootPoints: pts };
+  }, [history, box]);
 
   const { byName, parents, children } = useMemo(() => {
     const bn = new Map((graph?.nodes ?? []).map((n) => [n.name, n]));
@@ -158,6 +186,38 @@ export default function AutosysGraph() {
                 children(graph.root).map((c) => <Branch key={c} name={c} dir="down" byName={byName} adj={children} seen={new Set([graph.root])} />)}
             </div>
           </Card>
+
+          {history && history.length > 0 && (
+            <Card className="space-y-4 p-4">
+              <div className="text-sm font-semibold text-navy">History — last {WINDOW} days</div>
+              <div>
+                <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">Runs by box &amp; day (red = failed)</div>
+                <div className="overflow-x-auto">
+                  <table className="border-separate" style={{ borderSpacing: "2px" }}>
+                    <tbody>
+                      {history.map((b) => (
+                        <tr key={b.name}>
+                          <td className="whitespace-nowrap pr-2 text-right text-xs text-slate-600">{b.name}</td>
+                          {days.map((d) => {
+                            const st = statusGrid[b.name]?.[d];
+                            const c = st === "success" ? "bg-emerald-400" : st === "failure" ? "bg-rose-500"
+                              : st === "running" ? "bg-sky-400" : st ? "bg-amber-300" : "bg-slate-100";
+                            return <td key={d}><span title={`${b.name} · ${d}: ${st ?? "no run"}`} className={`block h-4 w-4 rounded-sm ${c}`} /></td>;
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {rootPoints.length > 1 && (
+                <div>
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">{graph.root} — completion time of day (spot drift)</div>
+                  <TrendChart points={rootPoints} format="clock" color="#0d9488" />
+                </div>
+              )}
+            </Card>
+          )}
         </>
       )}
     </div>
