@@ -91,6 +91,13 @@ def discover_dashboards(integration_id: str, ctx: ContextDep, container: Contain
     return ApiResponse.ok(_isvc(container).discover_dashboards(ctx, integration_id))
 
 
+@router.post("/bi:check-refreshes")
+def check_bi_refreshes(ctx: ContextDep, container: ContainerDep) -> ApiResponse[dict]:
+    """Poll Tableau now and open/resolve incidents for failed extract refreshes (also runs on the
+    scheduler). Returns how many incidents were opened/resolved."""
+    return ApiResponse.ok(_isvc(container).check_bi_refreshes(ctx))
+
+
 @router.get("/bi/impact")
 def impacted_dashboards(
     ctx: ContextDep, container: ContainerDep,

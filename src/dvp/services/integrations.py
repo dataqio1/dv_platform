@@ -265,6 +265,49 @@ class IntegrationService:
             "failed": [d["name"] for d in out if d.get("status") == "failure"],
         }
 
+    def check_bi_refreshes(self, ctx: TenantContext) -> dict:
+        """Poll every Tableau BI source and open an incident for each dashboard whose latest extract
+        refresh FAILED (deduped per dashboard); resolve it when the dashboard refreshes again. Run
+        by the scheduler so a failed extract pages the team (via the normal incident → alert routing)
+        without needing a monitor run. Best-effort — one unreachable source doesn't stop the rest."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            sources = [
+                (i.id, i.name, dict(i.config or {}), i.secret_ref)
+                for i in s.scalars(
+                    select(Integration).where(
+                        Integration.group_id == ctx.group_id,
+                        Integration.category == "bi_source",
+                        Integration.enabled,
+                    )
+                ).all()
+            ]
+        from dvp.bi import tableau
+        from dvp.observability.incidents import IncidentService
+
+        inc = IncidentService(self.store)
+        opened = resolved = 0
+        for iid, name, config, secret_ref in sources:
+            secret = self.secrets.get(ctx, secret_ref) if (secret_ref and self.secrets) else None
+            try:
+                dashboards = tableau.list_dashboards(config, secret)
+            except Exception:  # noqa: BLE001
+                continue
+            for d in dashboards:
+                key = f"tableau:{iid}:{d.name}"
+                if d.status == tableau.FAILURE:
+                    inc.open_or_update(
+                        ctx, monitor_id=None, dedup_key=key, kind="bi_refresh", dimension="bi",
+                        severity="critical",
+                        summary=f"Tableau dashboard '{d.name}' extract refresh failed",
+                        evidence={"source": name, "workbook": d.workbook,
+                                  "last_refresh_at": d.last_refresh_at},
+                    )
+                    opened += 1
+                elif d.status == tableau.SUCCESS:
+                    resolved += inc.resolve_by_key(ctx, key)
+        return {"opened": opened, "resolved": resolved}
+
     def _load(self, s, ctx: TenantContext, integration_id: str) -> Integration:  # noqa: ANN001
         integ = s.scalar(
             select(Integration).where(

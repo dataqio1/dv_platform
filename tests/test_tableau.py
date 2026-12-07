@@ -89,6 +89,26 @@ def test_impact_lists_downstream_dashboards(client):
     assert out["dashboards"][0]["source"] == "prod-tableau"
 
 
+def test_bi_refresh_check_opens_and_resolves_incident(client):
+    # A failed extract refresh opens a critical incident (deduped per dashboard); once the dashboard
+    # refreshes successfully, re-checking resolves it.
+    s = _src(client)  # DASH has "Risk Daily" failed
+    r = client.post(f"{API}/integrations/{s['id']}:test")  # noqa: F841 - ensure source is reachable
+    out = client.post(f"{API}/integrations/bi:check-refreshes").json()["data"]
+    assert out["opened"] >= 1
+    inc = client.get(f"{API}/incidents?active_only=true").json()["data"]
+    bi = [i for i in inc if i["kind"] == "bi_refresh"]
+    assert bi and "Risk Daily" in bi[0]["summary"] and bi[0]["severity"] == "critical"
+
+    # Dashboard now refreshes successfully → re-check resolves the incident.
+    client.patch(f"{API}/integrations/{s['id']}", json={"values": {"dashboards": [
+        {"name": "Risk Daily", "workbook": "Risk", "status": "Success", "last_refresh_at": "2026-12-07T03:00:00"}]}})
+    out2 = client.post(f"{API}/integrations/bi:check-refreshes").json()["data"]
+    assert out2["resolved"] >= 1
+    still = [i for i in client.get(f"{API}/incidents?active_only=true").json()["data"] if i["kind"] == "bi_refresh"]
+    assert still == []
+
+
 def test_mcp_impacted_dashboards(container, ctx):
     from dvp.mcp.server import McpToolRouter
     from dvp.services.integrations import IntegrationService

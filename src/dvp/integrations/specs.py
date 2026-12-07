@@ -11,7 +11,7 @@ _SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITY_ORDER)}
 
 # Incident dimensions an alert route may be scoped to (empty scope = all of them): the five
 # observability pillars plus "compare" (data-validation/compare incidents).
-KNOWN_DIMENSIONS = ("freshness", "volume", "schema", "quality", "distribution", "compare")
+KNOWN_DIMENSIONS = ("freshness", "volume", "schema", "quality", "distribution", "compare", "bi")
 
 
 def severity_rank(sev: str | None) -> int:
