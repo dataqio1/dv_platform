@@ -377,27 +377,38 @@ class ProfilerService:
             severity = alertpolicy.freshness_severity(lag, policy)
             file_based = observation.get("freshness_source") == "file_arrival"
             noun = "file arrived" if file_based else "Last load"
-            if severity is not None:
+            short = table_ref.split(".")[-1]
+            # An upstream Autosys box/task that FAILED pages even before the table is stale (the load
+            # that would refresh it just failed) — and names the actual box so the incident explains
+            # itself and routes the root cause to the team's channels.
+            up = observation.get("upstream_job") or {}
+            rc = observation.get("root_cause") or {}
+            upstream_failed = up.get("status") == "failure" or bool(rc.get("box"))
+            eff_severity = severity or ("warning" if upstream_failed else None)
+            if eff_severity is not None:
                 hours = lag / 3600
+                if rc.get("box"):
+                    summary = f"{short}: upstream box {rc['box']} {rc.get('status') or 'failed'}"
+                elif up.get("status") == "failure":
+                    summary = f"{short}: load job {up.get('job') or 'job'} failed"
+                else:
+                    summary = f"{noun} on {short} was {hours:.0f}h ago"
+                evidence = {
+                    "metric": P.M_FRESHNESS_LAG,
+                    "value": round(lag),
+                    "threshold": round(warn),
+                    "last_load_at": last_load.isoformat(),
+                    "source": observation.get("freshness_source") or ("file_arrival" if file_based else "watermark"),
+                }
+                if up:
+                    evidence["upstream_job"] = up
+                if rc:
+                    evidence["root_cause"] = rc
                 raised.append(
                     inc.open_or_update(
-                        ctx,
-                        monitor_id=monitor_id,
-                        table_ref=table_ref,
-                        dedup_key=key,
-                        kind="freshness",
-                        dimension="freshness",
-                        severity=severity,
-                        summary=(
-                            f"{noun} on {table_ref.split('.')[-1]} was {hours:.0f}h ago"
-                        ),
-                        evidence={
-                            "metric": P.M_FRESHNESS_LAG,
-                            "value": round(lag),
-                            "threshold": round(warn),
-                            "last_load_at": last_load.isoformat(),
-                            "source": "file_arrival" if file_based else "watermark",
-                        },
+                        ctx, monitor_id=monitor_id, table_ref=table_ref, dedup_key=key,
+                        kind="freshness", dimension="freshness", severity=eff_severity,
+                        summary=summary, evidence=evidence,
                     )
                 )
             else:

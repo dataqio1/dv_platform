@@ -160,6 +160,35 @@ def test_autosys_dependency_root_cause(client):
     assert "RAW_LOAD" in (fresh.get("detail") or ""), fresh
 
 
+def test_autosys_failed_box_opens_incident_even_when_fresh(client):
+    # The box's last SUCCESS is recent (table NOT stale), but its latest run FAILED — an incident
+    # should still open naming the failed load job (so a failed load pages before the table goes
+    # stale), routed through the normal incident path.
+    from datetime import UTC, datetime, timedelta
+    now = datetime.now(UTC)
+    runs = [
+        {"job": "LOAD_FRESH", "status": "SU", "end": (now - timedelta(minutes=30)).isoformat()},
+        {"job": "LOAD_FRESH", "status": "FA", "end": now.isoformat()},
+    ]
+    coords = {"database": "DW", "schema": "GOLD", "tables": {"ORDERS": {"columns": COLS, "rows": [{"ID": 1}]}}}
+    cid = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "c-fb", "auth_method": "none", "coordinates": coords,
+    }).json()["data"]["id"]
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cid, "name": "orders",
+        "scope": {"database": "DW", "schema": "GOLD", "tables": ["ORDERS"]},
+        "alert_policy": {"freshness": {"source": "autosys", "box": "LOAD_FRESH", "runs": runs}},
+    }).json()["data"]["id"]
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+
+    _data, fresh = _freshness(client, mid, "DW.GOLD.ORDERS")
+    assert fresh["status"] == "healthy"  # not stale — last success was 30 min ago
+    inc = client.get(f"{API}/monitors/{mid}/incidents?active_only=true").json()["data"]
+    fresh_inc = [i for i in inc if i["kind"] == "freshness"]
+    assert fresh_inc, inc
+    assert "LOAD_FRESH" in fresh_inc[0]["summary"] and "fail" in fresh_inc[0]["summary"].lower()
+
+
 def test_autosys_no_successful_run_reports_gap(client):
     mid = _monitor_with_runs(client, "RAW", "LOAD_RAW", [
         {"job": "LOAD_RAW", "status": "FA", "start": "2026-12-06T01:00:00", "end": "2026-12-06T01:02:00"},
