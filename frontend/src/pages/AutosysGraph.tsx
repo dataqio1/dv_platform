@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import type { AutosysBoxNode, AutosysGraph as Graph, Integration } from "../types";
 import { Card, Field, Spinner } from "../components/ui";
@@ -57,6 +57,50 @@ function Branch({ name, dir, byName, adj, seen }: {
   );
 }
 
+// A realistic sample pipeline shown when no Autosys source is connected yet, so the screen is
+// presentable out of the box. Clearly labeled as sample; dates are relative to today.
+function buildSample(): { graph: Graph; history: HistorySeries[] } {
+  const d = (off: number) => new Date(Date.now() - off * 86_400_000).toISOString().slice(0, 10);
+  const t = (off: number, hh: number, mm: number) =>
+    `${d(off)}T${String(hh).padStart(2, "0")}:${String(Math.max(0, mm)).padStart(2, "0")}:00Z`;
+  const node = (name: string, relation: AutosysBoxNode["relation"], depth: number, deps: string[], status: string, mm: number): AutosysBoxNode => ({
+    name, relation, depth, depends_on: deps,
+    day: {
+      status, raw_status: status === "success" ? "SU" : status === "failure" ? "FA" : "RU",
+      start: t(0, 1, mm - 8), end: status === "running" ? null : t(0, 1, mm),
+      exit_code: status === "failure" ? 1 : 0, duration_seconds: 480,
+    },
+  });
+  const graph: Graph = {
+    root: "LOAD_ORDERS", day: d(0), depth: 2, truncated: false,
+    nodes: [
+      node("RAW_INGEST", "ancestor", 2, [], "success", 8),
+      node("STG_ORDERS", "ancestor", 1, ["RAW_INGEST"], "success", 14),
+      node("STG_CUSTOMERS", "ancestor", 1, ["RAW_INGEST"], "success", 16),
+      node("LOAD_ORDERS", "root", 0, ["STG_ORDERS", "STG_CUSTOMERS"], "success", 25),
+      node("DM_ORDERS_DAILY", "descendant", 1, ["LOAD_ORDERS"], "success", 40),
+      node("REPORT_SALES", "descendant", 2, ["DM_ORDERS_DAILY"], "running", 55),
+    ],
+    edges: [
+      { from: "RAW_INGEST", to: "STG_ORDERS" }, { from: "RAW_INGEST", to: "STG_CUSTOMERS" },
+      { from: "STG_ORDERS", to: "LOAD_ORDERS" }, { from: "STG_CUSTOMERS", to: "LOAD_ORDERS" },
+      { from: "LOAD_ORDERS", to: "DM_ORDERS_DAILY" }, { from: "DM_ORDERS_DAILY", to: "REPORT_SALES" },
+    ],
+  };
+  const fails: Record<string, number[]> = { LOAD_ORDERS: [4], STG_ORDERS: [9] };  // a couple of red cells
+  const history: HistorySeries[] = graph.nodes.map((n) => ({
+    name: n.name,
+    series: Array.from({ length: 14 }, (_, i) => {
+      const off = 13 - i;
+      const failed = (fails[n.name] ?? []).includes(off);
+      const mm = 25 + ((off * 7) % 9) - 4;  // gentle completion-time drift
+      return { day: d(off), status: failed ? "failure" : "success",
+               end: failed ? null : t(off, 1, mm), duration_seconds: 480 };
+    }),
+  }));
+  return { graph, history };
+}
+
 export default function AutosysGraph() {
   const [params, setParams] = useSearchParams();
   const [sources, setSources] = useState<Integration[]>([]);
@@ -69,15 +113,25 @@ export default function AutosysGraph() {
   const [history, setHistory] = useState<HistorySeries[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sourcesLoaded, setSourcesLoaded] = useState(false);
   const WINDOW = 14;
+
+  // No Autosys connected yet → show a labeled sample so the screen is presentable.
+  const demo = sourcesLoaded && sources.length === 0;
+  const demoData = useMemo(() => buildSample(), []);
 
   useEffect(() => {
     api.listIntegrations("job_source").then((r) => {
       setSources(r.data);
       if (!sourceId && r.data[0]) setSourceId(r.data[0].id);
-    }).catch(() => undefined);
+    }).catch(() => undefined).finally(() => setSourcesLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (demo) { setGraph(demoData.graph); setHistory(demoData.history); setLoading(false); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo]);
 
   useEffect(() => {
     if (!sourceId) return;
@@ -90,6 +144,7 @@ export default function AutosysGraph() {
   }, [sourceId]);
 
   useEffect(() => {
+    if (demo) return;
     if (!sourceId || !box) { setGraph(null); return; }
     setLoading(true); setErr(null);
     // keep the URL shareable / contextual-link friendly
@@ -102,6 +157,7 @@ export default function AutosysGraph() {
   }, [sourceId, box, day, depth]);
 
   useEffect(() => {
+    if (demo) return;
     if (!sourceId || !box) { setHistory(null); return; }
     const since = new Date(Date.now() - WINDOW * 86400000).toISOString().slice(0, 10);
     api.autosysHistory(sourceId, box, { since, depth })
@@ -117,12 +173,12 @@ export default function AutosysGraph() {
       grid[b.name] = {};
       for (const r of b.series) { daySet.add(r.day); grid[b.name][r.day] = r.status; }
     }
-    const root = h.find((b) => b.name === box);
+    const root = h.find((b) => b.name === (graph?.root ?? box));
     const pts = (root?.series ?? [])
       .filter((r) => r.end)
       .map((r) => ({ ts: r.day, value: hourOfDayInTz(new Date(r.end as string)), anomaly: r.status === "failure" }));
     return { days: [...daySet].sort(), statusGrid: grid, rootPoints: pts };
-  }, [history, box]);
+  }, [history, box, graph]);
 
   const { byName, parents, children } = useMemo(() => {
     const bn = new Map((graph?.nodes ?? []).map((n) => [n.name, n]));
@@ -143,6 +199,22 @@ export default function AutosysGraph() {
         <p className="text-sm text-slate-500">Dependency tree around a box — upstream it waits on, downstream it feeds — with each box's status on a day.</p>
       </div>
 
+      {demo && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-amber-200 bg-amber-50/60 p-4">
+          <div>
+            <div className="text-sm font-semibold text-amber-900">Sample data</div>
+            <p className="text-xs text-amber-800">
+              No Autosys source is connected yet — this is a preview. Connect Autosys to see your real
+              job graph, statuses, and history.
+            </p>
+          </div>
+          <Link to="/admin/integrations" className="rounded-lg bg-teal px-3 py-2 text-sm font-semibold text-white hover:bg-teal-600">
+            Connect Autosys
+          </Link>
+        </Card>
+      )}
+
+      {!demo && (
       <Card className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-4">
         <Field label="Source">
           <select value={sourceId} onChange={(e) => { setSourceId(e.target.value); setBox(""); }}
@@ -166,6 +238,7 @@ export default function AutosysGraph() {
           </select>
         </Field>
       </Card>
+      )}
 
       {err && <p className="text-sm text-rose-600">{err}</p>}
       {loading ? <Spinner /> : !graph || !rootNode ? (
