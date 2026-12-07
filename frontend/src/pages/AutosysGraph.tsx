@@ -25,26 +25,41 @@ const FILL: Record<string, string> = {
 };
 const LEGEND: [string, string][] = [["success", "#34d399"], ["failure", "#f43f5e"], ["running", "#38bdf8"], ["on hold", "#fbbf24"]];
 
-// Radial layout: root at the center, neighbors fanned out by hop distance, each subtree getting its
-// own angular wedge. Undirected for layout (so parents + children both radiate), deduped/cycle-safe.
-function layoutRadial(graph: Graph): { pos: Map<string, { x: number; y: number }>; minX: number; maxX: number; minY: number; maxY: number } {
-  const adj = new Map<string, string[]>();
-  graph.nodes.forEach((n) => adj.set(n.name, []));
-  for (const e of graph.edges) { adj.get(e.from)?.push(e.to); adj.get(e.to)?.push(e.from); }
-  const pos = new Map<string, { x: number; y: number }>();
-  const seen = new Set<string>();
-  const RING = 130;
-  const place = (name: string, depth: number, a0: number, a1: number): void => {
-    if (seen.has(name)) return;
-    seen.add(name);
-    const ang = (a0 + a1) / 2, r = depth * RING;
-    pos.set(name, { x: Math.cos(ang) * r, y: Math.sin(ang) * r });
-    const kids = (adj.get(name) ?? []).filter((k) => !seen.has(k));
-    const step = (a1 - a0) / Math.max(1, kids.length);
-    kids.forEach((k, i) => place(k, depth + 1, a0 + i * step, a0 + (i + 1) * step));
+// Left→right layered layout: x = dependency level (longest path from a source), so a box is always
+// to the right of everything it waits on — i.e. roughly in execution-time order (upstream left,
+// downstream right). We don't use a strict time axis because cadences differ (daily vs weekly jobs
+// would scatter), but within a column nodes are ordered by completion time so it's time-ish.
+function layoutLayered(graph: Graph): { pos: Map<string, { x: number; y: number }>; minX: number; maxX: number; minY: number; maxY: number } {
+  const names = new Set(graph.nodes.map((n) => n.name));
+  const deps = new Map(graph.nodes.map((n) => [n.name, (n.depends_on ?? []).filter((d) => names.has(d))]));
+  const level = new Map<string, number>();
+  const visiting = new Set<string>();
+  const calc = (name: string): number => {
+    const cached = level.get(name);
+    if (cached !== undefined) return cached;
+    if (visiting.has(name)) return 0; // cycle guard
+    visiting.add(name);
+    const ds = deps.get(name) ?? [];
+    const lv = ds.length ? Math.max(...ds.map(calc)) + 1 : 0;
+    visiting.delete(name);
+    level.set(name, lv);
+    return lv;
   };
-  place(graph.root, 0, -Math.PI / 2, (3 * Math.PI) / 2);
-  graph.nodes.forEach((n) => { if (!pos.has(n.name)) pos.set(n.name, { x: 0, y: 0 }); });
+  graph.nodes.forEach((n) => calc(n.name));
+
+  const cols = new Map<number, string[]>();
+  graph.nodes.forEach((n) => {
+    const l = level.get(n.name) ?? 0;
+    if (!cols.has(l)) cols.set(l, []);
+    cols.get(l)!.push(n.name);
+  });
+  const endOf = new Map(graph.nodes.map((n) => [n.name, n.day?.end ?? "~"])); // "~" sorts last (no run)
+  const COLW = 210, ROWH = 74;
+  const pos = new Map<string, { x: number; y: number }>();
+  for (const l of [...cols.keys()].sort((a, b) => a - b)) {
+    const col = cols.get(l)!.sort((a, b) => endOf.get(a)!.localeCompare(endOf.get(b)!) || a.localeCompare(b));
+    col.forEach((name, i) => pos.set(name, { x: l * COLW, y: (i - (col.length - 1) / 2) * ROWH }));
+  }
   let minX = 0, maxX = 0, minY = 0, maxY = 0;
   pos.forEach((p) => { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y); });
   return { pos, minX, maxX, minY, maxY };
@@ -78,7 +93,7 @@ function NodeTooltip({ n, x, y }: { n: AutosysBoxNode; x: number; y: number }) {
 }
 
 function GraphView({ graph, onSelect }: { graph: Graph; onSelect: (b: string) => void }) {
-  const layout = useMemo(() => layoutRadial(graph), [graph]);
+  const layout = useMemo(() => layoutLayered(graph), [graph]);
   const PAD = 110;
   const initVb = useMemo(
     () => ({ x: layout.minX - PAD, y: layout.minY - PAD, w: (layout.maxX - layout.minX) + 2 * PAD, h: (layout.maxY - layout.minY) + 2 * PAD }),
