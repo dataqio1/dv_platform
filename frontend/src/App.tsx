@@ -18,6 +18,7 @@ const ProjectWorkspace = lazy(() => import("./pages/DataValidation"));
 const CompareFromIncident = lazy(() =>
   import("./pages/DataValidation").then((m) => ({ default: m.CompareFromIncident })));
 const FindColumn = lazy(() => import("./pages/FindColumn"));
+const AutosysGraph = lazy(() => import("./pages/AutosysGraph"));
 const CompareDetail = lazy(() => import("./pages/CompareDetail"));
 const CompareEdit = lazy(() => import("./pages/CompareEdit"));
 const CompareClone = lazy(() => import("./pages/CompareClone"));
@@ -76,6 +77,7 @@ export default function App() {
           <Route path="/observability/new" element={<CreateMonitor />} />
           <Route path="/observability/:monitorId/edit" element={<CreateMonitor />} />
           <Route path="/observability/:monitorId" element={<MonitorDetail />} />
+          <Route path="/jobs" element={<AutosysGraph />} />
           <Route path="/observability/:monitorId/tables/:tableRef" element={<TableObservability />} />
           {/* Project-first: the project list, then a project's test cases. */}
           <Route path="/validation" element={<Projects />} />

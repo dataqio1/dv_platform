@@ -53,6 +53,7 @@ import type {
   WatermarkValidation,
   Warning,
   TeamInfo,
+  AutosysGraph,
 } from "./types";
 
 const BASE = "/api/v1";
@@ -685,6 +686,12 @@ export const api = {
   integrationSpecs: () => call<IntegrationSpecs>("GET", "/integrations/provider-specs"),
   listIntegrations: (category?: string) =>
     call<Integration[]>("GET", `/integrations${category ? `?category=${encodeURIComponent(category)}` : ""}`),
+  // Autosys job dependency graph around a box (parents + children) with each box's status on a day.
+  autosysGraph: (id: string, root: string, day?: string, depth = 2) =>
+    call<AutosysGraph>("GET", `/integrations/${seg(id)}/autosys/graph?root=${encodeURIComponent(root)}${day ? `&day=${day}` : ""}&depth=${depth}`),
+  autosysHistory: (id: string, root: string, opts?: { since?: string; until?: string; depth?: number }) =>
+    call<{ root: string; boxes: { name: string; series: { day: string; status: string; end: string | null; duration_seconds: number | null }[] }[] }>(
+      "GET", `/integrations/${seg(id)}/autosys/history?root=${encodeURIComponent(root)}&depth=${opts?.depth ?? 2}${opts?.since ? `&since=${opts.since}` : ""}${opts?.until ? `&until=${opts.until}` : ""}`),
   // Dashboards (across BI sources) that consume a table — its downstream blast radius.
   impactedDashboards: (tableRef: string) =>
     call<{ table_ref: string; dashboards: { name: string; workbook: string | null; status: string; last_refresh_at: string | null; source: string }[]; failed: string[] }>(

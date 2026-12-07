@@ -12,6 +12,7 @@ const NAV = [
   { to: "/validation", label: "Data Validation", icon: "validation" as const, match: "/validation" },
   { to: "/find-column", label: "Find Column", icon: "search" as const, match: "/find-column" },
   { to: "/observability", label: "Data Observability", icon: "observability" as const, match: "/observability" },
+  { to: "/jobs", label: "Jobs", icon: "projects" as const, match: "/jobs" },
   { to: "/admin", label: "Administration", icon: "admin" as const, match: "/admin", admin: true },
 ];
 

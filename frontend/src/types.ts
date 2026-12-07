@@ -277,6 +277,22 @@ export interface IntegrationSpecs {
   dimensions?: string[];
 }
 
+export interface AutosysBoxNode {
+  name: string;
+  relation: "root" | "ancestor" | "descendant";
+  depth: number;
+  depends_on: string[];
+  day: { status: string; raw_status: string | null; start: string | null; end: string | null; exit_code: number | null; duration_seconds: number | null } | null;
+}
+export interface AutosysGraph {
+  root: string;
+  day: string;
+  depth: number;
+  truncated: boolean;
+  nodes: AutosysBoxNode[];
+  edges: { from: string; to: string }[];
+}
+
 /** A tenant (team) the signed-in user may act within — one per /me/groups entry. */
 export interface TeamInfo {
   user_id: string;
