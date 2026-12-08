@@ -8,6 +8,7 @@ import type {
   CompareBatch,
   CompareJob,
   Connection,
+  TableMatchResult,
   HistoryPoint,
   Incident,
   IncidentComment,
@@ -573,6 +574,10 @@ export const api = {
   // Variable names this test case references ({{var}} in table/sql/schema/db/filter/key).
   jobVariables: (jobId: string) => call<string[]>("GET", `/compares/${seg(jobId)}/variables`),
   runBatch: (body: Record<string, unknown>) => call<CompareBatch>("POST", "/compares/batch", body),
+  // Propose source→target table pairs across two schemas by name (fuzzy + overrides) so a batch
+  // can compare only the overlap of an asymmetric set (e.g. 1000-table Oracle vs 100-table SF).
+  matchBatchTables: (body: Record<string, unknown>) =>
+    call<TableMatchResult>("POST", "/compares/batch:match-tables", body),
   // Async: creates the batch + enqueues every pair on the worker tier, returns immediately
   // (status "queued") so the UI can navigate away while the compares run.
   submitBatch: (body: Record<string, unknown>) =>

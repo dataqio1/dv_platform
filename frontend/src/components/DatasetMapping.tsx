@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Connection, MappingSuggestion } from "../types";
+import type { Connection, MappingSuggestion, TableMatchResult } from "../types";
 import { Combobox, TablePicker } from "./Combobox";
-import { Modal } from "./ui";
+import { Button, Modal } from "./ui";
 import { SourceIcon, sourceLabel } from "./SourceIcon";
 
 /** Sparkles "magic" icon — explicitly violet so it stays visible on light/white button states. */
@@ -371,6 +371,176 @@ function SqlComposer({ connId, connLabel, db, suggestedLabel, onAdd }: {
         </button>
       </div>
       <SqlPreviewOutput result={result} error={error} />
+    </div>
+  );
+}
+
+const STRICTNESS: { label: string; hint: string; min: number }[] = [
+  { label: "Exact names", hint: "same name on both sides", min: 1.0 },
+  { label: "Near-exact", hint: "+ prefix/abbreviation", min: 0.8 },
+  { label: "Fuzzy", hint: "+ partial-name matches", min: 0.0 },
+];
+const METHOD_LABEL: Record<string, string> = {
+  USER_PROVIDED: "manual", EXACT_MATCH: "exact", PREFIX_MATCH: "prefix",
+  ABBREVIATION_MATCH: "abbrev", SUFFIX_MATCH: "partial",
+};
+
+/** Schema picker for one side of an auto-match (connection → schema). */
+function SchemaPicker({
+  label, connections, connId, schema, onConn, onSchema,
+}: {
+  label: string; connections: Connection[]; connId: string; schema: string;
+  onConn: (v: string) => void; onSchema: (v: string) => void;
+}) {
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!connId) { setSchemas([]); return; }
+    setLoading(true);
+    api.listSchemas(connId).then((r) => setSchemas(r.data.schemas ?? []))
+      .catch(() => setSchemas([])).finally(() => setLoading(false));
+  }, [connId]);
+  const opts = connections.map((c) => ({
+    value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`,
+    icon: <SourceIcon type={c.source_type} className="h-4 w-4" />,
+  }));
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
+      <Combobox value={connId} onChange={(v) => { onConn(v); onSchema(""); }} options={opts} allowCustom={false} placeholder="connection" />
+      <Combobox value={schema} onChange={onSchema} options={schemas} loading={loading} placeholder="select a schema" />
+    </div>
+  );
+}
+
+/** Auto-match two schemas' tables by name (fuzzy + manual override) so a batch compares only the
+ *  overlap of an asymmetric set — e.g. a 1000-table Oracle source vs the ~100 copied to Snowflake.
+ *  Lists both catalogs server-side (you never pick the big side by hand) and hands back the chosen
+ *  pairs as datasets + mappings for the batch wizard. */
+export function AutoMatchBar({
+  connections, onApply,
+}: {
+  connections: Connection[];
+  onApply: (src: Dataset[], dst: Dataset[], mappings: Mapping[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [srcConn, setSrcConn] = useState("");
+  const [srcSchema, setSrcSchema] = useState("");
+  const [dstConn, setDstConn] = useState("");
+  const [dstSchema, setDstSchema] = useState("");
+  const [strict, setStrict] = useState(2); // default Fuzzy
+  const [res, setRes] = useState<TableMatchResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const ready = !!(srcConn && srcSchema && dstConn && dstSchema);
+  const find = async () => {
+    setLoading(true); setErr(null); setRes(null);
+    try {
+      const r = await api.matchBatchTables({
+        source: { connection_id: srcConn, schema: srcSchema },
+        target: { connection_id: dstConn, schema: dstSchema },
+        min_confidence: STRICTNESS[strict].min,
+      });
+      setRes(r.data);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "match failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const apply = () => {
+    if (!res) return;
+    const pairs = res.pairs.slice(0, res.max_batch);
+    const src: Dataset[] = [];
+    const dst: Dataset[] = [];
+    const mappings: Mapping[] = [];
+    for (const p of pairs) {
+      const a: Dataset = { id: newId(), connId: srcConn, kind: "table", schema: srcSchema, name: p.source_table };
+      const b: Dataset = { id: newId(), connId: dstConn, kind: "table", schema: dstSchema, name: p.target_table };
+      src.push(a); dst.push(b); mappings.push({ srcId: a.id, dstId: b.id });
+    }
+    onApply(src, dst, mappings);
+    setOpen(false);
+  };
+
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)}
+        className="flex w-full items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-left hover:bg-violet-100">
+        <SparkleIcon className="h-4 w-4" />
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-violet-900">Comparing two whole schemas? Auto-match tables</div>
+          <div className="text-xs text-violet-700">Pairs tables by name and compares only the ones in both — ideal when the source has far more tables than the target.</div>
+        </div>
+      </button>
+    );
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-semibold text-violet-900"><SparkleIcon className="h-4 w-4" /> Auto-match tables across two schemas</div>
+        <button onClick={() => setOpen(false)} className="text-xs text-slate-500 hover:text-slate-700">Close</button>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <SchemaPicker label="Source schema" connections={connections} connId={srcConn} schema={srcSchema} onConn={setSrcConn} onSchema={setSrcSchema} />
+        <SchemaPicker label="Target schema" connections={connections} connId={dstConn} schema={dstSchema} onConn={setDstConn} onSchema={setDstSchema} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Matching</span>
+        {STRICTNESS.map((o, i) => (
+          <button key={o.label} onClick={() => setStrict(i)} title={o.hint}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${strict === i ? "bg-violet-600 text-white" : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200"}`}>
+            {o.label}
+          </button>
+        ))}
+        <Button onClick={find} disabled={!ready || loading} className="ml-auto">
+          {loading ? "Matching…" : "Find matches"}
+        </Button>
+      </div>
+      {err && <p className="text-xs text-rose-600">{err}</p>}
+
+      {res && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            <span className="font-semibold text-violet-900">{res.matched} matched</span>
+            <span className="text-slate-500">{res.source_count} source · {res.target_count} target</span>
+            {res.source_only.length > 0 && <span className="text-amber-700">{res.source_only.length} only in source</span>}
+            {res.target_only.length > 0 && <span className="text-amber-700">{res.target_only.length} only in target</span>}
+          </div>
+          {res.warnings.map((w, i) => <p key={i} className="text-[11px] text-amber-700">⚠ {w.message}</p>)}
+          {res.matched === 0 ? (
+            <p className="text-xs text-slate-500">No tables matched — try a looser matching level, or map them by hand.</p>
+          ) : (
+            <>
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                {res.pairs.slice(0, res.max_batch).map((p, i) => (
+                  <div key={i} className="flex items-center gap-2 border-b border-slate-50 px-3 py-1.5 text-xs last:border-0">
+                    <span className="font-medium text-navy">{p.source_table}</span>
+                    <span className="text-slate-300">→</span>
+                    <span className="font-medium text-navy">{p.target_table}</span>
+                    <span className={`ml-auto rounded px-1.5 py-0.5 text-[10px] ${p.confidence >= 1 ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                      {METHOD_LABEL[p.method] ?? p.method} · {Math.round(p.confidence * 100)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {(res.source_only.length > 0 || res.target_only.length > 0) && (
+                <p className="text-[11px] text-slate-400">
+                  Unmatched (not compared): {[...res.source_only.map((t) => `src:${t}`), ...res.target_only.map((t) => `tgt:${t}`)].slice(0, 12).join(", ")}
+                  {res.source_only.length + res.target_only.length > 12 ? " …" : ""}
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <Button onClick={apply}>Use these {Math.min(res.matched, res.max_batch)} pairs</Button>
+                <span className="text-[11px] text-slate-400">You can tweak or remove pairs in the next step.</span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

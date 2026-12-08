@@ -732,6 +732,25 @@ export interface CompareBatch {
   jobs?: CompareJob[];
 }
 
+export interface TableMatchPair {
+  source_table: string;
+  target_table: string;
+  method: string;
+  confidence: number;
+}
+
+// Result of pairing two schemas' tables by name for a batch compare over an asymmetric set.
+export interface TableMatchResult {
+  pairs: TableMatchPair[];
+  source_only: string[];
+  target_only: string[];
+  source_count: number;
+  target_count: number;
+  matched: number;
+  max_batch: number;
+  warnings: { code: string; message: string; details?: unknown }[];
+}
+
 export interface CompareJob {
   id: string;
   name: string | null;

@@ -482,6 +482,19 @@ class CompareBatchCreate(BaseModel):
     variables: dict = Field(default_factory=dict)
 
 
+class CompareBatchMatch(BaseModel):
+    """Propose source→target table pairs across two schemas by name (for an asymmetric set —
+    e.g. a 1000-table Oracle source vs a 100-table Snowflake target: match only the overlap).
+    Read-only; the caller submits the chosen `table_pairs` via /compares/batch."""
+
+    source: dict = Field(examples=[{"connection_id": "…", "database": "PROD", "schema": "PUBLIC"}])
+    target: dict = Field(examples=[{"connection_id": "…", "database": "DW", "schema": "PUBLIC"}])
+    # explicit {source_table: target_table} overrides for stragglers the fuzzy pass gets wrong
+    overrides: dict[str, str] | None = None
+    # drop matches below this confidence (0..1); 0 keeps every cascade match (incl. suffix at 0.75)
+    min_confidence: float = 0.0
+
+
 class ReportCreate(BaseModel):
     """Create a report. `spec` filters what it aggregates (batch_id, job_ids, kinds,
     monitor_ids, since_days) — empty means everything in the group."""
