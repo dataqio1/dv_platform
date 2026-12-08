@@ -18,7 +18,7 @@ from dvp.connectors.registry import build_connector
 from dvp.db.models import Connection
 from dvp.services.tenancy import bootstrap_local_tenant, resolve_context
 
-ORACLE_CONN = "00000000-0000-0000-0000-000000000000"  # oracle-dataq
+ORACLE_CONN = "00000000-0000-0000-0000-000000000000"  # oracle-conn
 SNOWFLAKE_CONN = "00000000-0000-0000-0000-000000000000"  # sf-conn
 
 # Tricky inputs to stress encoding + special chars (keep ASCII-only first, then unicode).

@@ -7,8 +7,8 @@ buckets, P(a bucket is clean) = 0.99^1000 ≈ 0, so ~every bucket differs → th
 drill into the ENTIRE table → it's pure overhead on top of a full pull.
 
 This harness measures that empirically against the real engines:
-  * Source  : Oracle    DATAQ.DQ_BENCH_1M          (clean, the "truth")
-  * Target  : Snowflake DATAQ_BENCH.PUBLIC.DQ_BENCH_1M_<variant>  (0/1/5/10% diffs)
+  * Source  : Oracle    DVP.DQ_BENCH_1M          (clean, the "truth")
+  * Target  : Snowflake BENCH_DB.PUBLIC.DQ_BENCH_1M_<variant>  (0/1/5/10% diffs)
 It builds per-bucket (count, SUM(row-hash)) on each engine — pushed down, cross-engine-identical
 SHA-256 — and reports, per diff rate: differing buckets, rows that must be re-fetched (the hash
 compare's real cost), and the pushdown scan time.
@@ -30,8 +30,8 @@ ORACLE_CONN = "00000000-0000-0000-0000-000000000000"
 SNOWFLAKE_CONN = "00000000-0000-0000-0000-000000000000"
 
 ROWS = 1_000_000
-ORA_SRC = "DATAQ.DQ_BENCH_1M"
-SF_BASE = "DATAQ_BENCH.PUBLIC.DQ_BENCH_1M"
+ORA_SRC = "DVP.DQ_BENCH_1M"
+SF_BASE = "BENCH_DB.PUBLIC.DQ_BENCH_1M"
 
 # Canonical row payload (same logical text on both engines → same SHA-256 for equal rows).
 ORA_PAYLOAD = (
@@ -116,7 +116,7 @@ def main() -> None:
             continue  # 0% uses the base table
         pred, _desc = mut
         sf.execute(
-            f"CREATE OR REPLACE TABLE DATAQ_BENCH.PUBLIC.{name} AS "
+            f"CREATE OR REPLACE TABLE BENCH_DB.PUBLIC.{name} AS "
             f"SELECT id, name, email, amount, status, created_dt, region, "
             f"CASE WHEN {pred} THEN note || ' [MODIFIED]' ELSE note END AS note "
             f"FROM {SF_BASE}"
@@ -132,7 +132,7 @@ def main() -> None:
     print(f"{'diff rate':<16} {'diff buckets':>13} {'rows to refetch':>16} {'% of table':>11} {'sf scan':>8} {'verdict'}")
     print("-" * 86)
     for label, name, _mut in VARIANTS:
-        table = f"DATAQ_BENCH.PUBLIC.{name}"
+        table = f"BENCH_DB.PUBLIC.{name}"
         tgt_map, tgt_dt = bucket_map(sf, table, SF_V, WIDTH)
         diff_buckets = 0
         refetch = 0

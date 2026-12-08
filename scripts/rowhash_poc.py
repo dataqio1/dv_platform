@@ -7,7 +7,7 @@ them; fetch full rows only for mismatched keys. This PoC measures that against t
 baseline on the same data.
 
 Runs a small-range SANITY check first (base→0 diffs, D01→1000 diffs over ids 1..100000), then a
-full 10M row-hash compare of Oracle DATAQ.DQ_BENCH_10M vs a Snowflake variant.
+full 10M row-hash compare of Oracle DVP.DQ_BENCH_10M vs a Snowflake variant.
 
 Usage: PYTHONPATH=src DVP_PROFILE=local .venv/bin/python scripts/rowhash_poc.py [VARIANT]
        VARIANT in {_D01,_D05,_D10,_C10,""}; default _D01
@@ -22,8 +22,8 @@ from dvp.services.tenancy import bootstrap_local_tenant, resolve_context
 
 ORACLE_CONN="00000000-0000-0000-0000-000000000000"
 SNOWFLAKE_CONN="00000000-0000-0000-0000-000000000000"
-ORA_TABLE="DATAQ.DQ_BENCH_10M"
-SF_DB="DATAQ_BENCH.PUBLIC.DQ_BENCH_10M"
+ORA_TABLE="DVP.DQ_BENCH_10M"
+SF_DB="BENCH_DB.PUBLIC.DQ_BENCH_10M"
 TOTAL=10_000_000
 W=500_000
 

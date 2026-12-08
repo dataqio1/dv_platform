@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import type { Connection, MetadataConvention } from "../types";
 import { Button, Card, EmptyState, Field, HealthBadge, Spinner, TextInput } from "../components/ui";
@@ -34,7 +33,6 @@ const SOURCE_LABEL: Record<SourceType, string> = {
 };
 
 export default function Connections() {
-  const nav = useNavigate();
   const [rows, setRows] = useState<Connection[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -147,8 +145,12 @@ export default function Connections() {
     setTestResult((p) => ({ ...p, [id]: { ok: false, detail: "testing…" } }));
     try {
       const r = await api.testConnection(id);
-      setTestResult((p) => ({ ...p, [id]: { ok: r.data.ok, detail: r.data.detail } }));
-      if (r.data.ok) nav(`/connections/${id}/watch`);
+      // A successful test just confirms the connection — show "valid and active" inline.
+      // (Previously this navigated to the "Confirm tables to watch" screen; that step is gone.)
+      setTestResult((p) => ({
+        ...p,
+        [id]: { ok: r.data.ok, detail: r.data.ok ? "Connection is valid and active." : r.data.detail },
+      }));
     } catch (e) {
       setTestResult((p) => ({ ...p, [id]: { ok: false, detail: (e as Error).message } }));
     }
@@ -440,7 +442,7 @@ export default function Connections() {
                       </Button>
                       {testResult[c.id] && (
                         <span className="flex items-center gap-1 text-xs">
-                          <HealthBadge status={testResult[c.id].ok ? "healthy" : "critical"} label={testResult[c.id].ok ? "ok" : "fail"} />
+                          <HealthBadge status={testResult[c.id].ok ? "healthy" : "critical"} label={testResult[c.id].ok ? "valid & active" : "fail"} />
                           <span className="max-w-[260px] truncate text-slate-400">{testResult[c.id].detail}</span>
                         </span>
                       )}
