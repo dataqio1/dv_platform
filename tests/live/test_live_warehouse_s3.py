@@ -189,7 +189,10 @@ def test_s3_connection_test_ok(live):
     r = live.client.post(f"{API}/connections/{cid}:test")
     if r.status_code != 200 or not r.json()["data"].get("ok"):
         pytest.skip(f"S3 unreachable: {r.text[:160]}")
-    assert "s3://example-bucket" in r.json()["data"]["detail"]
+    # Assert on the stable shape of the detail (loaded an S3 CSV), not a specific bucket name —
+    # the testing bucket has been renamed before and shouldn't break this.
+    detail = r.json()["data"]["detail"]
+    assert "loaded" in detail and "s3://" in detail and detail.endswith(".csv")
 
 
 def test_s3_csv_profile_and_pillars(live):
