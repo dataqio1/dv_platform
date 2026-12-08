@@ -60,6 +60,22 @@ class MetadataStore:
             # or defaulted) column never breaks an existing .dvp/dvp.db.
             self._add_missing_sqlite_columns()
             self._relax_incident_monitor_id()
+            self._add_performance_indexes()
+
+    def _add_performance_indexes(self) -> None:
+        """Composite indexes the hot observability read paths need. create_all makes them on a
+        fresh DB; an existing .dvp/dvp.db predates them, so add idempotently (CREATE INDEX IF NOT
+        EXISTS). These turn per-table group-wide scans into index range scans when a monitor with
+        many tables is loaded."""
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_metric_grp_table_name_ts "
+                "ON metric (group_id, table_ref, name, ts)"
+            )
+            conn.exec_driver_sql(
+                "CREATE INDEX IF NOT EXISTS ix_monrun_grp_mon_table_started "
+                "ON monitor_run (group_id, monitor_id, table_ref, started_at)"
+            )
 
     def _add_missing_sqlite_columns(self) -> None:
         from sqlalchemy import inspect

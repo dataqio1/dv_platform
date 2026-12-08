@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -198,6 +199,14 @@ class DQRule(Base, TenantMixin, TimestampMixin):
 # ----------------------------- runs, results, incidents -----------------------------
 class MonitorRun(Base, TenantMixin, TimestampMixin):
     __tablename__ = "monitor_run"
+    # Latest-run-per-table lookups (freshness/schema gaps, table list) filter by
+    # (group_id, monitor_id, table_ref) and order by started_at — one index covers it.
+    __table_args__ = (
+        Index(
+            "ix_monrun_grp_mon_table_started",
+            "group_id", "monitor_id", "table_ref", "started_at",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     monitor_id: Mapped[str] = mapped_column(ForeignKey("monitor.id"), index=True)
     table_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -232,6 +241,12 @@ class RuleResult(Base, TimestampMixin):
 
 class Metric(Base, TenantMixin):
     __tablename__ = "metric"
+    # The hot read path (pillar status, latest metrics, history) filters by
+    # (group_id, table_ref, name) and orders by ts. Without this composite index every
+    # read was a group-wide scan — the dominant cost when loading a many-table monitor.
+    __table_args__ = (
+        Index("ix_metric_grp_table_name_ts", "group_id", "table_ref", "name", "ts"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     table_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)

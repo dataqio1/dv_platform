@@ -4,7 +4,7 @@ import { api } from "../api";
 import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from "../types";
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
 import { SourceIcon } from "../components/SourceIcon";
-import { PILLARS, annotateTables, fmtWhen, tableStanding } from "./MonitorDetail";
+import { PILLARS, fmtWhen, tableStanding } from "./MonitorDetail";
 import { fmtDateTime } from "../tz";
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -84,7 +84,7 @@ export default function Monitors() {
         r.data.map(async (m) => {
           try {
             const t = await api.listTables(m.id);
-            return [m.id, await annotateTables(m.id, t.data)] as const;
+            return [m.id, t.data] as const;  // notes come inline from the server now
           } catch {
             return [m.id, [] as TableSummary[]] as const;
           }

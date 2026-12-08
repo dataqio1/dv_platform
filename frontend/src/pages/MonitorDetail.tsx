@@ -106,21 +106,6 @@ export function volumeGapSentence(points: { ts: string }[]): string | null {
   return `need ${missing} more ${day} ${noun} before volume can alert`;
 }
 
-export async function withVolumeNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.volume !== "healthy") return table;
-      try {
-        const points = (await api.pillarHistory(monitorId, table.table_ref, "volume")).data.points;
-        const note = volumeGapSentence(points);
-        return note ? { ...table, volume_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
-
 const WATERMARK_NAMES = [
   "load_ts",
   "ingested_at",
@@ -172,39 +157,6 @@ export function suggestWatermark(columns: ColumnStat[] | null): { column: string
   return typed ? { column: typed.column, type: typed.type } : null;
 }
 
-export function freshnessGapSentence(
-  headline: string | null | undefined,
-  watermark: string | null | undefined,
-  suggestion: { column: string } | null,
-): string | null {
-  if (headline && headline !== "Not configured yet") return headline;
-  if (watermark) return `No scan has read ${watermark}`;
-  if (suggestion) return `${suggestion.column} looks like the load time`;
-  return null;
-}
-
-export async function withFreshnessNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.freshness !== "unknown") return table;
-      try {
-        const detail = (await api.tablePillars(monitorId, table.table_ref)).data;
-        const card = detail.pillars.find((pillar) => pillar.pillar === "freshness");
-        const watermark = detail.watermark_column;
-        let suggestion = detail.suggested_watermark ?? null;
-        if (!watermark && !suggestion && (!card || card.headline === "Not configured yet")) {
-          const cols = (await api.tableColumns(monitorId, table.table_ref)).data;
-          suggestion = suggestWatermark(cols);
-        }
-        const note = freshnessGapSentence(card?.headline, watermark, suggestion);
-        return note ? { ...table, freshness_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
-
 export function qualityGapSentence(
   pillars: { pillar: string; headline: string }[],
   queryShape: string | null | undefined,
@@ -222,52 +174,7 @@ export function qualityGapSentence(
   return queryShape === "check" ? "The last check did not score columns" : "No scan has scored quality";
 }
 
-export async function withQualityNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.quality !== "unknown") return table;
-      try {
-        const detail = (await api.tablePillars(monitorId, table.table_ref)).data;
-        const note = qualityGapSentence(detail.pillars, detail.query_shape);
-        return note ? { ...table, quality_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
-
-export async function annotateTables(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  const typed = await withoutUntypedSchema(monitorId, tables);
-  const withVolume = await withVolumeNotes(monitorId, typed);
-  const withFreshness = await withFreshnessNotes(monitorId, withVolume);
-  return withQualityNotes(monitorId, withFreshness);
-}
-
 export const TYPE_GAP = "Types were not recorded, so a type change would be missed";
-
-export async function withoutUntypedSchema(
-  monitorId: string,
-  tables: TableSummary[],
-): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      const status = table.pillars?.schema;
-      if (status !== "healthy" && status !== "unknown") return table;
-      try {
-        const cols = (await api.tableColumns(monitorId, table.table_ref)).data;
-        if (cols.length === 0 || cols.some((column) => column.data_type)) return table;
-        return {
-          ...table,
-          pillars: { ...table.pillars, schema: "unknown" },
-          schema_note: TYPE_GAP,
-        };
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
 
 export function tableStanding(t: TableSummary): Standing {
   const badge = honestyBadge(
@@ -402,8 +309,7 @@ export default function MonitorDetail() {
     api.systemInfo().then((r) => setChecksOff(!r.data.scheduler.enabled)).catch(() => setChecksOff(false));
     api
       .listTables(monitorId)
-      .then((r) => annotateTables(monitorId, r.data))
-      .then(setTables)
+      .then((r) => setTables(r.data))  // notes are computed server-side and returned inline
       .catch(() => setTables([]));
     api.listIncidents(true)
       .then((r) => setIncidents(r.data.filter((i) => i.monitor_id === monitorId)))
@@ -485,7 +391,7 @@ export default function MonitorDetail() {
     try {
       await api.runMonitor(monitorId);
       const r = await api.listTables(monitorId);
-      setTables(await annotateTables(monitorId, r.data));
+      setTables(r.data);
     } catch (e) {
       setFormErr((e as Error).message);
     } finally {
@@ -499,7 +405,7 @@ export default function MonitorDetail() {
     try {
       for (const ref of scanRefs) await api.profileTable(monitorId, ref);
       const r = await api.listTables(monitorId);
-      setTables(await annotateTables(monitorId, r.data));
+      setTables(r.data);
       setConfirmScan(false);
     } catch (e) {
       setFormErr((e as Error).message);

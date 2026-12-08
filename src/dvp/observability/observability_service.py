@@ -213,6 +213,32 @@ def _quality_col_aggs(cols, skip_distinct) -> tuple[list, list]:  # noqa: ANN001
     return frags, specs
 
 
+# The table-level metric names the pillar cards read. Bounding metric reads to this set (instead of
+# every row for a table) keeps the hot path from dragging in per-column null-rate/distinct history.
+_TABLE_LEVEL_METRICS = (
+    P.M_VOLUME_ROWS, P.M_SCHEMA_COLS, P.M_SCHEMA_DRIFT,
+    P.M_FRESHNESS_LAG, P.M_FRESHNESS_LAST_LOAD, P.M_QUALITY_SCORE,
+)
+_WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_TYPE_GAP_NOTE = "Types were not recorded, so a type change would be missed"
+
+
+def _volume_gap_sentence(vol_rows: list) -> str | None:
+    """Server-side mirror of the UI's volumeGapSentence: how many more same-weekday scans are
+    needed before the weekday-aware volume baseline can alert. `vol_rows` is newest-first
+    (id, ts, value, tags)."""
+    tss = sorted(ts for _id, ts, v, _t in vol_rows if v is not None)
+    if not tss:
+        return None
+    latest_day = tss[-1].weekday()  # 0=Mon .. 6=Sun — same ordering as _WEEKDAYS
+    prior = sum(1 for ts in tss[:-1] if ts.weekday() == latest_day)
+    missing = 3 - prior
+    if missing <= 0:
+        return None
+    noun = "scan" if missing == 1 else "scans"
+    return f"need {missing} more {_WEEKDAYS[latest_day]} {noun} before volume can alert"
+
+
 class ProfilerService:
     def __init__(self, store: MetadataStore, secrets=None) -> None:  # noqa: ANN001
         self.store = store
@@ -1131,21 +1157,44 @@ class TableObservabilityService:
                 )
                 .group_by(MonitorRun.table_ref)
             ).all()
+            table_refs = [r[0] for r in stats_rows]
+            if not table_refs:
+                return []
+            # Bulk-load everything the cards + notes need in a handful of grouped queries, instead
+            # of ~5 queries per table (the old per-table _assemble/_resolve_pattern loop → N+1).
+            latest_by = self._latest_metrics_bulk(s, ctx, monitor_id, table_refs)
+            vol_by = self._volume_rows_bulk(s, ctx, monitor_id, table_refs)
+            gaps_by = self._latest_gaps_bulk(s, ctx, monitor_id, table_refs)
+            pat_by = self._resolve_patterns_bulk(s, ctx, table_refs, load_type)
+            watermark_col = getattr(mon, "watermark_column", None)
+            base_policy = dict(getattr(mon, "alert_policy", None) or {})
             out = []
             for table_ref, scan_count, last_scan in stats_rows:
-                cards, overall, score, _last = self._assemble(s, ctx, monitor_id, table_ref)
+                latest = latest_by.get(table_ref, {})
+                vol_rows = vol_by.get(table_ref, [])
+                gaps = gaps_by.get(table_ref, {})
+                # Effective policy from the batch-loaded TableMetadata config — no per-table query.
+                cfg = pat_by.get(table_ref, {}).get("config") or {}
+                override = cfg.get("alert_policy") if isinstance(cfg, dict) else None
+                policy = _merge_policy(base_policy, override if isinstance(override, dict) else None)
+                cards, overall, score, _last = self._cards(
+                    s, ctx, monitor_id, table_ref, latest, vol_rows, gaps, policy=policy
+                )
+                notes = self._notes(cards, vol_rows, gaps, watermark_col)
+                pillars = {c["pillar"]: c["status"] for c in cards}
+                if notes.pop("schema_unknown", False):
+                    pillars["schema"] = "unknown"
                 out.append(
                     {
                         "table_ref": table_ref,
                         "health": overall,
                         "score": score,
-                        "pillars": {c["pillar"]: c["status"] for c in cards},
+                        "pillars": pillars,
                         "scan_count": int(scan_count or 0),
                         "last_scanned": last_scan.isoformat() if last_scan else None,
                         "load_type": load_type,
-                        "load_pattern": self._resolve_pattern(ctx, table_ref, load_type)[
-                            "load_pattern"
-                        ],
+                        "load_pattern": pat_by.get(table_ref, {}).get("load_pattern"),
+                        **notes,
                     }
                 )
             return out
@@ -1557,8 +1606,26 @@ class TableObservabilityService:
 
     # ----- internal -----
     def _assemble(self, s, ctx, monitor_id, table_ref):  # noqa: ANN001
+        """Single-table pillar assembly: fetch the three inputs then build the cards. The
+        many-table list path fetches those inputs in bulk and calls `_cards` directly."""
         latest = self._latest_metrics(s, ctx, monitor_id, table_ref)
         vol_rows = self._metric_rows(s, ctx, monitor_id, table_ref, P.M_VOLUME_ROWS, limit=400)
+        gaps = self._latest_gaps(s, ctx, monitor_id, table_ref)
+        return self._cards(s, ctx, monitor_id, table_ref, latest, vol_rows, gaps)
+
+    def _cards(self, s, ctx, monitor_id, table_ref, latest, vol_rows, gaps, policy=None):  # noqa: ANN001
+        """Build the pillar cards from already-fetched inputs (no DB reads except cheap cached
+        Monitor/policy lookups). Shared by the single-table and bulk paths. `policy` is the
+        table's effective alert policy; the bulk path pre-resolves it (from the batch-loaded
+        TableMetadata) so no per-table policy query runs — pass None to resolve lazily."""
+        _policy_cache = {"val": policy}
+
+        def _policy():
+            if _policy_cache["val"] is None:
+                mon = s.get(Monitor, monitor_id)
+                _policy_cache["val"] = _effective_policy(s, ctx.group_id, mon, table_ref) if mon else {}
+            return _policy_cache["val"]
+
         prior_volume = vol_rows[1][2] if len(vol_rows) > 1 else None
         from dvp.observability.anomaly import detect_weekday_volume
 
@@ -1566,7 +1633,6 @@ class TableObservabilityService:
             [(ts, v) for _id, ts, v, _tags in reversed(vol_rows) if v is not None]
         ).as_dict()
 
-        gaps = self._latest_gaps(s, ctx, monitor_id, table_ref)
         lag = latest.get(P.M_FRESHNESS_LAG)
         last_load = latest.get(P.M_FRESHNESS_LAST_LOAD)
         quality = latest.get(P.M_QUALITY_SCORE)
@@ -1608,9 +1674,7 @@ class TableObservabilityService:
         if changes and schema_card.get("status") in ("warning", "critical"):
             from dvp.observability import alertpolicy
 
-            mon = s.get(Monitor, monitor_id)
-            policy = _effective_policy(s, ctx.group_id, mon, table_ref) if mon else {}
-            sev = alertpolicy.schema_severity(policy, changes)
+            sev = alertpolicy.schema_severity(_policy(), changes)
             if sev is None:  # every changed kind is set to "ignore"
                 schema_card["status"] = P.Health.HEALTHY.value
                 schema_card["detail"] = "schema changes ignored by policy"
@@ -1636,8 +1700,7 @@ class TableObservabilityService:
         if last_load is not None:
             from dvp.observability import alertpolicy
 
-            monp = s.get(Monitor, monitor_id)
-            fpolicy = _effective_policy(s, ctx.group_id, monp, table_ref) if monp else {}
+            fpolicy = _policy()
             if str(alertpolicy.resolve(fpolicy)["freshness"].get("mode")) == "deadline":
                 status, detail = alertpolicy.freshness_status(lag, last_load, utcnow().timestamp(), fpolicy)
                 freshness_card["status"] = status
@@ -1655,6 +1718,45 @@ class TableObservabilityService:
         last = latest.get("__last_ts__")
         return cards, overall, score, last
 
+    def _notes(self, cards, vol_rows, gaps, watermark_col) -> dict:  # noqa: ANN001
+        """Per-table 'what's missing' sentences, computed server-side from data already in hand —
+        the same notes the UI used to derive via a per-table API call (now eliminated). Returns a
+        dict with any of: schema_note, volume_note, freshness_note, quality_note (+ schema_unknown
+        when the type-gap should flip the schema pillar to unknown, mirroring the old UI behaviour)."""
+        by = {c["pillar"]: c for c in cards}
+        cols = gaps.get("columns")
+        notes: dict = {}
+        # Schema: types were never recorded → a type change would go unseen.
+        sc = by.get("schema", {})
+        if sc.get("status") in ("healthy", "unknown") and isinstance(cols, list) and cols \
+                and not any((c.get("data_type") or c.get("type")) for c in cols):
+            notes["schema_note"] = _TYPE_GAP_NOTE
+            notes["schema_unknown"] = True
+        # Volume: weekday baseline still learning.
+        if by.get("volume", {}).get("status") == "healthy":
+            vn = _volume_gap_sentence(vol_rows)
+            if vn:
+                notes["volume_note"] = vn
+        # Freshness: not yet configured — explain why / suggest a column.
+        fc = by.get("freshness", {})
+        if fc.get("status") == "unknown":
+            hl = fc.get("headline")
+            if hl and hl != "Not configured yet":
+                notes["freshness_note"] = hl
+            elif watermark_col:
+                notes["freshness_note"] = f"No scan has read {watermark_col}"
+            else:
+                sug = P.suggest_watermark(cols or [])
+                if sug:
+                    notes["freshness_note"] = f"{sug['column']} looks like the load time"
+        # Quality: not scored yet — reason already on the card headline.
+        qc = by.get("quality", {})
+        if qc.get("status") == "unknown":
+            hl = qc.get("headline")
+            if hl and hl != "Not configured yet":
+                notes["quality_note"] = hl
+        return notes
+
     def _latest_gaps(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001
         run = s.scalars(
             select(MonitorRun)
@@ -1665,6 +1767,9 @@ class TableObservabilityService:
             )
             .order_by(MonitorRun.started_at.desc())
         ).first()
+        return self._gaps_from_run(run)
+
+    def _gaps_from_run(self, run) -> dict:  # noqa: ANN001
         snap = run.ruleset_snapshot if run and isinstance(run.ruleset_snapshot, dict) else {}
         return {
             "freshness_gap": snap.get("freshness_gap"),
@@ -1680,12 +1785,14 @@ class TableObservabilityService:
         }
 
     def _latest_metrics(self, s, ctx, monitor_id, table_ref) -> dict:  # noqa: ANN001
-        """Latest value per table-level metric name (ignores per-column metrics)."""
+        """Latest value per table-level metric name (ignores per-column metrics). Bounded to the
+        table-level metric names in SQL so wide tables' per-column history is never fetched."""
         rows = s.execute(
             select(Metric.name, Metric.value, Metric.ts, Metric.tags)
             .where(
                 Metric.group_id == ctx.group_id,
                 Metric.table_ref == table_ref,
+                Metric.name.in_(_TABLE_LEVEL_METRICS),
             )
             .order_by(Metric.ts.asc())
         ).all()
@@ -1701,6 +1808,84 @@ class TableObservabilityService:
         if last_ts:
             out["__last_ts__"] = last_ts
         return out
+
+    # ----------------------------- bulk loaders (one query for ALL tables) -----------------------
+    def _latest_metrics_bulk(self, s, ctx, monitor_id, table_refs) -> dict:  # noqa: ANN001
+        """{table_ref: latest-table-level-metrics} for every table in one query (vs one per table)."""
+        rows = s.execute(
+            select(Metric.table_ref, Metric.name, Metric.value, Metric.ts, Metric.tags)
+            .where(
+                Metric.group_id == ctx.group_id,
+                Metric.table_ref.in_(table_refs),
+                Metric.name.in_(_TABLE_LEVEL_METRICS),
+            )
+            .order_by(Metric.ts.asc())
+        ).all()
+        out: dict = {t: {} for t in table_refs}
+        for table_ref, name, value, ts, tags in rows:
+            if (tags or {}).get("monitor_id") != monitor_id or (tags or {}).get("column") is not None:
+                continue
+            d = out.setdefault(table_ref, {})
+            d[name] = value  # ascending → ends on latest
+            d["__last_ts__"] = ts.isoformat()
+        return out
+
+    def _volume_rows_bulk(self, s, ctx, monitor_id, table_refs, limit=400) -> dict:  # noqa: ANN001
+        """{table_ref: [(id, ts, value, tags) newest-first, up to `limit`]} for volume, one query."""
+        rows = s.execute(
+            select(Metric.id, Metric.ts, Metric.value, Metric.tags, Metric.table_ref)
+            .where(
+                Metric.group_id == ctx.group_id,
+                Metric.table_ref.in_(table_refs),
+                Metric.name == P.M_VOLUME_ROWS,
+                Metric.excluded.is_(False),
+            )
+            .order_by(Metric.ts.desc())
+        ).all()
+        out: dict = {t: [] for t in table_refs}
+        for mid, ts, value, tags, table_ref in rows:
+            if (tags or {}).get("monitor_id") != monitor_id or (tags or {}).get("column") is not None:
+                continue
+            bucket = out.setdefault(table_ref, [])
+            if len(bucket) < limit:
+                bucket.append((mid, ts, value, tags))
+        return out
+
+    def _latest_gaps_bulk(self, s, ctx, monitor_id, table_refs) -> dict:  # noqa: ANN001
+        """{table_ref: gaps-dict from the latest run} for every table, one query (vs one per table)."""
+        runs = s.scalars(
+            select(MonitorRun)
+            .where(
+                MonitorRun.monitor_id == monitor_id,
+                MonitorRun.group_id == ctx.group_id,
+                MonitorRun.table_ref.in_(table_refs),
+            )
+            .order_by(MonitorRun.started_at.desc())
+        ).all()
+        seen: dict = {}
+        for run in runs:  # newest-first → first per table wins
+            if run.table_ref not in seen:
+                seen[run.table_ref] = run
+        return {t: self._gaps_from_run(seen.get(t)) for t in table_refs}
+
+    def _resolve_patterns_bulk(self, s, ctx, table_refs, load_type) -> dict:  # noqa: ANN001
+        """{table_ref: metadata-dict} for every table in one query (vs a session+query per table)."""
+        from dvp.db.models import TableMetadata
+        from dvp.services.table_metadata import _dict, default_pattern_for
+
+        rows = s.scalars(
+            select(TableMetadata).where(
+                TableMetadata.group_id == ctx.group_id,
+                TableMetadata.table_ref.in_(table_refs),
+            )
+        ).all()
+        found = {r.table_ref: _dict(r) for r in rows}
+        default = {
+            "load_pattern": default_pattern_for(load_type),
+            "source": "monitor_default",
+            "resolved_from": "monitor",
+        }
+        return {t: found.get(t, {"table_ref": t, **default}) for t in table_refs}
 
     def _metric_rows(
         self, s, ctx, monitor_id, table_ref, metric_name, limit, column=None, since_days=None
