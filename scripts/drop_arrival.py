@@ -8,7 +8,7 @@ and stays green; stop it and the monitor goes stale → warning → severe on it
 Writes ``load_<UTC-timestamp>.csv`` to the destination, which may be a local directory or an
 S3 prefix::
 
-    python scripts/drop_arrival.py --dest s3://example-bucket/observability/arrivals/daily/
+    python scripts/drop_arrival.py --dest s3://your-bucket/observability/arrivals/daily/
     python scripts/drop_arrival.py --dest testdata/file_scenarios/arrivals/daily --rows 50
 
 S3 destinations need boto3 + AWS creds from the usual chain.
@@ -24,7 +24,7 @@ import random
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
-DEFAULT_DEST = "s3://example-bucket/observability/arrivals/daily/"
+DEFAULT_DEST = os.environ.get("DVP_S3_ARRIVAL_DEST", "testdata/file_scenarios/arrivals/daily")
 
 
 def _make_csv(rows: int, stamp: str) -> bytes:

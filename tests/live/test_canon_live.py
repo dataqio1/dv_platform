@@ -19,6 +19,7 @@ absent — so `pytest` stays green in CI and runs for real wherever the warehous
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -72,10 +73,17 @@ def live(tmp_path_factory):
 
     store = LocalFileSecretStore(str(secrets))
     conn = sqlite3.connect(db)
-    # One representative live connection per dialect we canonicalize for.
-    wanted = {"snowflake": "sf-conn", "oracle": "oracle-conn"}
+    # One representative live connection per dialect we canonicalize for. The connection names come
+    # from the environment (never hardcoded) so this repo carries no real connection info; a dialect
+    # whose env var is unset is simply skipped.
+    wanted = {
+        "snowflake": os.environ.get("DVP_LIVE_SF_CONN", ""),
+        "oracle": os.environ.get("DVP_LIVE_ORACLE_CONN", ""),
+    }
     connectors: dict[str, object] = {}
     for dialect, name in wanted.items():
+        if not name:
+            continue
         row = conn.execute(
             "SELECT source_type, coordinates, auth_method, secret_ref, org_id, group_id "
             "FROM connection WHERE name=? LIMIT 1",
@@ -96,7 +104,7 @@ def live(tmp_path_factory):
         connectors[dialect] = c
     conn.close()
     if not connectors:
-        pytest.skip("no live warehouse reachable (sf-conn / oracle-conn)")
+        pytest.skip("no live warehouse reachable — set DVP_LIVE_SF_CONN / DVP_LIVE_ORACLE_CONN to run")
     return connectors
 
 
@@ -183,7 +191,7 @@ def test_cross_engine_canonical_is_byte_identical(live):
     cross-engine fingerprint prunes/over-drills wrongly. This is the claim CI alone cannot check."""
     sf, ora = live.get("snowflake"), live.get("oracle")
     if not sf or not ora:
-        pytest.skip("need BOTH sf-conn and oracle-conn reachable")
+        pytest.skip("need BOTH the Snowflake and Oracle live connections reachable")
 
     def both(canon_sf: str, canon_ora: str):
         return (_canon_of(sf, "snowflake", canon_sf), _canon_of(ora, "oracle", canon_ora))

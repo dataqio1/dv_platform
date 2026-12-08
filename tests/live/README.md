@@ -29,8 +29,16 @@ pytest tests/live/test_canon_live.py -v -rs   # -rs shows skip reasons
 ```
 
 ## Prerequisites for a real run
-- Desktop store present: `.dvp/dvp.db` + `.dvp/secrets/`
-- Connections `sf-conn` (and `oracle-conn` for the cross-engine checks) reachable
+- Desktop store present: `.dvp/dvp.db` + `.dvp/secrets/` (gitignored — never in the repo)
+- Live identifiers exported in the environment. The tests read these; nothing is hardcoded, so the
+  repo carries no real connection/database info. Unset → the live tests skip cleanly.
+  ```bash
+  export DVP_LIVE_SF_CONN=...      # Snowflake connection name in the store
+  export DVP_LIVE_SF_DB=...        # database
+  export DVP_LIVE_SF_SCHEMA=...    # schema
+  export DVP_LIVE_SF_TABLE=...     # a representative table
+  export DVP_LIVE_ORACLE_CONN=...  # Oracle connection name (cross-engine checks)
+  ```
 - Drivers installed: `snowflake-connector-python`, `oracledb`
 - The Oracle account must be unlocked (`ORA-28000: account is locked` → a DBA must
   `ALTER USER <user> ACCOUNT UNLOCK`); otherwise the Oracle + cross-engine tests skip.

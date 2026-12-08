@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_BASE = os.environ.get("DVP_API_BASE", "http://127.0.0.1:8000/api/v1")
-BUCKET = os.environ.get("DVP_S3_BUCKET", "example-bucket")
+BUCKET = os.environ.get("DVP_S3_BUCKET", "")  # export DVP_S3_BUCKET=<your bucket>
 PREFIX = os.environ.get("DVP_S3_PREFIX", "observability")
 
 

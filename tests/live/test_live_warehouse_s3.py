@@ -4,8 +4,11 @@ These exercise the data-observability UI's backend contract end-to-end over the 
 API against the *established* connections in the desktop store (`.dvp/dvp.db` + file-backed
 secrets):
 
-  * Snowflake  — key-pair connection `sf-conn` → ANALYTICS.BRONZE (BRZ_* tables)
-  * S3         — `example-bucket/observability/...` seeded by scripts/seed_s3_file_scenarios.py
+  * Snowflake  — a key-pair connection named by $DVP_LIVE_SF_CONN → $DVP_LIVE_SF_DB.$DVP_LIVE_SF_SCHEMA
+  * S3         — an object-store connection seeded by scripts/seed_s3_file_scenarios.py
+
+All real identifiers come from DVP_LIVE_* environment variables (never hardcoded), so this repo
+carries no connection/database/bucket info; the tests skip cleanly when those are unset.
 
 The app boots in local mode against a *throwaway copy* of the real DB + secrets (so tests never
 mutate the dev store), and because the store's `group_admin` is `local@dv-platform.dev` the
@@ -18,6 +21,7 @@ connections + network exist.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -28,6 +32,22 @@ API = "/api/v1"
 REPO = Path(__file__).resolve().parents[2]  # tests/live/ → repo root
 DESKTOP_DB = REPO / ".dvp" / "dvp.db"
 DESKTOP_SECRETS = REPO / ".dvp" / "secrets"
+
+
+# Live-warehouse identifiers come from the environment — never hardcoded — so this repo carries no
+# real connection/database info. Set these to run for real; unset, the live tests skip cleanly.
+#   DVP_LIVE_SF_CONN   — Snowflake connection name in the desktop store
+#   DVP_LIVE_SF_DB     — database        DVP_LIVE_SF_SCHEMA — schema        DVP_LIVE_SF_TABLE — table
+LIVE_SF_CONN = os.environ.get("DVP_LIVE_SF_CONN", "")
+LIVE_SF_DB = os.environ.get("DVP_LIVE_SF_DB", "")
+LIVE_SF_SCHEMA = os.environ.get("DVP_LIVE_SF_SCHEMA", "")
+LIVE_SF_TABLE = os.environ.get("DVP_LIVE_SF_TABLE", "")
+
+
+def _need(*vals: str) -> None:
+    """Skip unless every required live identifier is configured via the environment."""
+    if any(not v for v in vals):
+        pytest.skip("live warehouse not configured — set DVP_LIVE_SF_* (and a reachable store) to run")
 
 
 # ----------------------------- fixtures / gating -----------------------------
@@ -96,22 +116,24 @@ def _rows_in(headline: str) -> int:
 
 
 # ----------------------------- Snowflake (real warehouse) -----------------------------
-SF_CONN = "sf-conn"
-SF_SCOPE = {"database": "ANALYTICS", "schema": "BRONZE"}
-SF_ORDERS = "ANALYTICS.BRONZE.BRZ_ORDERS"
+SF_CONN = LIVE_SF_CONN
+SF_SCOPE = {"database": LIVE_SF_DB, "schema": LIVE_SF_SCHEMA}
+SF_ORDERS = f"{LIVE_SF_DB}.{LIVE_SF_SCHEMA}.{LIVE_SF_TABLE}"
 
 
 def _sf_monitor(live, **extra) -> str:
+    _need(SF_CONN, LIVE_SF_DB, LIVE_SF_SCHEMA, LIVE_SF_TABLE)
     cid = _conn_id(live, SF_CONN)
     _require_reachable(live, cid, "Snowflake")
     body = {"connection_id": cid, "name": "live-sf-orders",
-            "scope": {**SF_SCOPE, "tables": ["BRZ_ORDERS"]}, **extra}
+            "scope": {**SF_SCOPE, "tables": [LIVE_SF_TABLE]}, **extra}
     r = live.client.post(f"{API}/monitors", json=body)
     assert r.status_code == 201, r.text
     return r.json()["data"]["id"]
 
 
 def test_snowflake_connection_test_ok(live):
+    _need(SF_CONN)
     cid = _conn_id(live, SF_CONN)
     r = live.client.post(f"{API}/connections/{cid}:test")
     if r.status_code != 200 or not r.json()["data"].get("ok"):
@@ -120,13 +142,14 @@ def test_snowflake_connection_test_ok(live):
 
 
 def test_snowflake_catalog_lists_bronze_tables(live):
+    _need(SF_CONN, LIVE_SF_SCHEMA, LIVE_SF_TABLE)
     cid = _conn_id(live, SF_CONN)
     _require_reachable(live, cid, "Snowflake")
-    r = live.client.get(f"{API}/connections/{cid}/tables", params={"schema": "BRONZE"})
+    r = live.client.get(f"{API}/connections/{cid}/tables", params={"schema": LIVE_SF_SCHEMA})
     assert r.status_code == 200, r.text
     names = {t["name"] for t in r.json()["data"]["tables"]}
-    # the seed creates one representative table per load pattern — BRZ_ORDERS always exists
-    assert "BRZ_ORDERS" in names
+    # the seed creates one representative table per load pattern — the configured table always exists
+    assert LIVE_SF_TABLE in names
 
 
 def test_snowflake_profile_and_pillars_on_real_data(live):
@@ -139,14 +162,14 @@ def test_snowflake_profile_and_pillars_on_real_data(live):
     assert {"freshness", "volume", "schema", "quality"} <= set(pil)
     assert pil["volume"]["configured"] is True
     assert pil["volume"]["status"] in {"healthy", "warning", "critical"}
-    assert _rows_in(pil["volume"]["headline"]) > 1000          # BRZ_ORDERS is ~19.8k real rows
+    assert _rows_in(pil["volume"]["headline"]) > 1000          # the configured table has many real rows
     assert pil["schema"]["configured"] is True
     assert pil["schema"]["headline"].endswith("columns")
     assert pil["quality"]["configured"] is True
 
 
 def test_snowflake_watermark_makes_freshness_configured(live):
-    # BRZ_ORDERS carries a LOAD_TS load-time column; wiring it as the watermark turns the
+    # the table carries a LOAD_TS load-time column; wiring it as the watermark turns the
     # freshness pillar from "unknown" into a real, configured signal (UI select-data step).
     mid = _sf_monitor(live, watermark_column="LOAD_TS", watermark_type="timestamp")
     assert live.client.post(f"{API}/monitors/{mid}/tables/{SF_ORDERS}:profile").status_code == 200

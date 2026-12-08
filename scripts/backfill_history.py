@@ -20,36 +20,40 @@ import urllib.request
 import snowflake.connector as sc
 
 API = os.environ.get("DVP_API", "http://127.0.0.1:8000") + "/api/v1"
-DB = "ANALYTICS"
+# Target database/schemas come from the environment — no real names hardcoded in the repo.
+DB = os.environ.get("DVP_SEED_DB", "ANALYTICS")
+BRONZE = os.environ.get("DVP_SEED_BRONZE", "BRONZE")
+SILVER = os.environ.get("DVP_SEED_SILVER", "SILVER")
+GOLD = os.environ.get("DVP_SEED_GOLD", "GOLD")
 DAYS = int(os.environ.get("HIST_DAYS", "30"))
 TODAY = dt.date.today()
 WINDOW = [TODAY - dt.timedelta(days=DAYS - 1 - i) for i in range(DAYS)]
 
 # (schema, table, daily_time_column | None).  None -> snapshot table: flat total each day.
 TABLES = [
-    ("BRONZE", "BRZ_ORDERS", "LOAD_TS"),
-    ("BRONZE", "BRZ_EVENTS", "LOAD_TS"),
-    ("BRONZE", "BRZ_CUSTOMERS", None),
-    ("BRONZE", "BRZ_PRODUCTS", None),
-    ("BRONZE", "BRZ_PAGEVIEWS", "LOAD_TS"),
-    ("BRONZE", "BRZ_INVENTORY", None),
-    ("BRONZE", "BRZ_LEGACY_FEED", "LOAD_TS"),
-    ("BRONZE", "BRZ_CUSTOMER_SCD2", "LOAD_TS"),
-    ("SILVER", "SLV_FCT_ORDERS", "ORDER_DATE"),
-    ("SILVER", "SLV_FCT_EVENTS", "EVENT_DATE"),
-    ("SILVER", "SLV_DIM_CUSTOMER", "LOADED_AT"),
-    ("SILVER", "SLV_DIM_PRODUCT", None),
-    ("SILVER", "SLV_DIM_DATE", None),
-    ("GOLD", "GLD_KPI_DAILY", "METRIC_DATE"),
-    ("GOLD", "GLD_DAILY_SALES_BY_REGION", "METRIC_DATE"),
-    ("GOLD", "GLD_CUSTOMER_360", None),
-    ("GOLD", "GLD_PRODUCT_PERFORMANCE_DAILY", "METRIC_DATE"),
-    ("GOLD", "GLD_FUNNEL_DAILY", "METRIC_DATE"),
+    (BRONZE, "BRZ_ORDERS", "LOAD_TS"),
+    (BRONZE, "BRZ_EVENTS", "LOAD_TS"),
+    (BRONZE, "BRZ_CUSTOMERS", None),
+    (BRONZE, "BRZ_PRODUCTS", None),
+    (BRONZE, "BRZ_PAGEVIEWS", "LOAD_TS"),
+    (BRONZE, "BRZ_INVENTORY", None),
+    (BRONZE, "BRZ_LEGACY_FEED", "LOAD_TS"),
+    (BRONZE, "BRZ_CUSTOMER_SCD2", "LOAD_TS"),
+    (SILVER, "SLV_FCT_ORDERS", "ORDER_DATE"),
+    (SILVER, "SLV_FCT_EVENTS", "EVENT_DATE"),
+    (SILVER, "SLV_DIM_CUSTOMER", "LOADED_AT"),
+    (SILVER, "SLV_DIM_PRODUCT", None),
+    (SILVER, "SLV_DIM_DATE", None),
+    (GOLD, "GLD_KPI_DAILY", "METRIC_DATE"),
+    (GOLD, "GLD_DAILY_SALES_BY_REGION", "METRIC_DATE"),
+    (GOLD, "GLD_CUSTOMER_360", None),
+    (GOLD, "GLD_PRODUCT_PERFORMANCE_DAILY", "METRIC_DATE"),
+    (GOLD, "GLD_FUNNEL_DAILY", "METRIC_DATE"),
 ]
 MONITOR_BY_SCHEMA = {
-    "BRONZE": "BRONZE Medallion Monitor",
-    "SILVER": "SILVER Medallion Monitor",
-    "GOLD": "GOLD Medallion Monitor",
+    BRONZE: f"{BRONZE} Medallion Monitor",
+    SILVER: f"{SILVER} Medallion Monitor",
+    GOLD: f"{GOLD} Medallion Monitor",
 }
 
 

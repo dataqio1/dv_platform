@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed ANALYTICS.BRONZE with a comprehensive, load-pattern-diverse demo set.
+"""Seed a bronze-layer schema (set via DVP_SEED_DB/DVP_SEED_SCHEMA) with a load-pattern-diverse demo set.
 
 Creates one representative table per load pattern the observability classifier recognises
 (APPEND, CDC/UPSERT, SNAPSHOT/truncate-&-load, SCD2, PARTITIONED, REFERENCE) and loads
@@ -13,15 +13,17 @@ Columns are chosen so each table AUTO-classifies to its intended pattern:
   PARTITIONED  PARTITION_DATE partition column
   REFERENCE    small, no watermark, name hint 'REF_' -> lookup/reference
 
-Connection: key-pair auth as SF_USER (same proven path datadiff uses). Pass creds via env:
+Connection: key-pair auth. Pass everything via env (no real connection info in the repo):
   SF_ACCOUNT, SF_USER, SF_KEY (path to .p8), SF_KEY_PWD (passphrase), SF_WH
+  DVP_SEED_DB (database), DVP_SEED_SCHEMA (schema)
 Idempotent: every table is CREATE OR REPLACE, so re-running gives a clean, deterministic set.
 """
 from __future__ import annotations
 import os, random, datetime as dt
 import snowflake.connector as sc
 
-DB, SCHEMA = "ANALYTICS", "BRONZE"
+DB = os.environ.get("DVP_SEED_DB", "ANALYTICS")
+SCHEMA = os.environ.get("DVP_SEED_SCHEMA", "BRONZE")
 DAYS = int(os.environ.get("SEED_DAYS", "30"))
 random.seed(42)
 
@@ -198,7 +200,7 @@ def main():
         warehouse=os.environ.get("SF_WH", "COMPUTE_WH"), login_timeout=30,
     )
     cur = con.cursor()
-    # BRONZE is owned by ACCOUNTADMIN; CREATE TABLE on it is granted to DATA_READ_WRITE.
+    # the target schema's owner grants CREATE TABLE to the write role used here.
     # SYSADMIN has USAGE (read) only. Role is overridable via SF_ROLE.
     cur.execute(f"USE ROLE {os.environ.get('SF_ROLE', 'DATA_READ_WRITE')}")
     print(f"Seeding {DB}.{SCHEMA} with {DAYS} days ({START} .. {TODAY})\n")

@@ -10,8 +10,8 @@ Usage::
     # dry run — show what would upload, touch nothing
     python scripts/seed_s3_file_scenarios.py --dry-run
 
-    # seed the default bucket/prefix (s3://example-bucket/observability/)
-    python scripts/seed_s3_file_scenarios.py
+    # seed the bucket from $DVP_S3_BUCKET (prefix "observability")
+    DVP_S3_BUCKET=your-bucket python scripts/seed_s3_file_scenarios.py
 
     python scripts/seed_s3_file_scenarios.py --bucket my-bucket --prefix my/prefix
 
@@ -25,7 +25,7 @@ import mimetypes
 import os
 import tempfile
 
-DEFAULT_BUCKET = "example-bucket"
+DEFAULT_BUCKET = os.environ.get("DVP_S3_BUCKET", "")  # export DVP_S3_BUCKET=<your bucket>
 DEFAULT_PREFIX = "observability"
 
 
