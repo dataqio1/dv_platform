@@ -674,8 +674,17 @@ export function DatasetListPanel({
 
         {/* Right: selected datasets with counts + preview */}
         <div className="rounded-xl border border-slate-200 bg-white">
-          <div className="border-b border-slate-100 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-            Selected · {datasets.length}
+          <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+            <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Selected · {datasets.length}</span>
+            {datasets.length > 0 && (
+              <button
+                onClick={() => onChange([])}
+                className="text-[11px] font-medium text-slate-400 hover:text-rose-600"
+                title="Remove all selected datasets"
+              >
+                Clear all
+              </button>
+            )}
           </div>
           {datasets.length === 0 ? (
             <p className="px-3 py-6 text-center text-xs text-slate-400">Nothing selected yet — pick tables or add a SQL query.</p>
