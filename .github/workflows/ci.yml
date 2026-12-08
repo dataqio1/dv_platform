@@ -36,6 +36,31 @@ jobs:
         run: pytest --ignore=tests/live -q
 
   # ---------------------------------------------------------------------------
+  # BLOCKING gate: the frontend must type-check, bundle, and pass its unit tests.
+  # `npm run build` runs `tsc` (strict: noUnusedLocals/Parameters) then the Vite
+  # bundle, so a type error or broken import fails CI before it ships.
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: frontend (blocking)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Type-check + build
+        run: npm run build
+      - name: Unit tests (vitest)
+        run: npm run test
+
+  # ---------------------------------------------------------------------------
   # ADVISORY: lint / format / type. Surfaces debt in the logs without blocking
   # merges (ruff: 15, black: ~140 files, mypy strict: ~1.4k today). Burn these
   # down in dedicated PRs, then flip continue-on-error off per step to make them
