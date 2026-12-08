@@ -29,12 +29,14 @@ type Derived = {
   assets: number;
   passing: number;
   total: number;
+  scans: number;
   lastRun: string | null;
 };
 
 function deriveHealth(monitor: Monitor, tables: TableSummary[] | undefined): Derived {
+  const scans = (tables ?? []).reduce((a, x) => a + (x.scan_count ?? 0), 0);
   if (monitor.status && monitor.status !== "active") {
-    return { tone: "paused", label: "Paused", assets: tables?.length ?? 0, passing: 0, total: 0, lastRun: monitor.last_run_at ?? null };
+    return { tone: "paused", label: "Paused", assets: tables?.length ?? 0, passing: 0, total: 0, scans, lastRun: monitor.last_run_at ?? null };
   }
   const t = tables ?? [];
   let broken = false;
@@ -48,9 +50,9 @@ function deriveHealth(monitor: Monitor, tables: TableSummary[] | undefined): Der
   }
   const total = t.length * PILLARS.length;
   const lastRun = t.map((x) => x.last_scanned).filter(Boolean).sort().slice(-1)[0] ?? monitor.last_run_at ?? null;
-  if (broken) return { tone: "attention", label: "Needs attention", assets: t.length, passing, total, lastRun };
-  if (setup) return { tone: "learning", label: "Learning", assets: t.length, passing, total, lastRun };
-  return { tone: "healthy", label: "Healthy", assets: t.length, passing, total, lastRun };
+  if (broken) return { tone: "attention", label: "Needs attention", assets: t.length, passing, total, scans, lastRun };
+  if (setup) return { tone: "learning", label: "Learning", assets: t.length, passing, total, scans, lastRun };
+  return { tone: "healthy", label: "Healthy", assets: t.length, passing, total, scans, lastRun };
 }
 
 type Filter = "all" | StatusTone;
@@ -158,7 +160,7 @@ export default function Monitors() {
   });
 
   // Column sort. Click a header to sort; click again to flip direction.
-  type SortKey = "name" | "status" | "source" | "schema" | "assets" | "passing" | "incidents" | "lastrun" | "created" | "owner";
+  type SortKey = "name" | "status" | "source" | "schema" | "assets" | "scans" | "passing" | "incidents" | "lastrun" | "created" | "owner";
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: 1 }));
@@ -169,6 +171,7 @@ export default function Monitors() {
       case "source": return r.source.toLowerCase();
       case "schema": return (r.schema || "").toLowerCase();
       case "assets": return r.d.assets;
+      case "scans": return r.d.scans;
       case "passing": return r.d.total ? r.d.passing / r.d.total : -1;
       case "incidents": return r.open;
       case "lastrun": return r.d.lastRun || "";
@@ -255,6 +258,7 @@ export default function Monitors() {
                 ["source", "Source", ""],
                 ["schema", "Schema", ""],
                 ["assets", "Assets", "text-right"],
+                ["scans", "Scans", "text-right"],
                 ["passing", "Passing", "text-right"],
                 ["incidents", "Incidents", ""],
                 ["lastrun", "Last run", ""],
@@ -275,9 +279,9 @@ export default function Monitors() {
           </thead>
           <tbody>
             {monitors === null ? (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">Loading…</td></tr>
+              <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">Loading…</td></tr>
             ) : sorted.length === 0 ? (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No monitors match.</td></tr>
+              <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">No monitors match.</td></tr>
             ) : (
               sorted.map(({ m, d, source, sourceType, schema, open, owner }) => (
                 <tr
@@ -307,6 +311,9 @@ export default function Monitors() {
                   </td>
                   <td className="px-4 py-3 text-slate-600">{schema}</td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600">{d.assets}</td>
+                  <td className="px-4 py-3 text-right tabular-nums text-slate-600">
+                    {d.scans > 0 ? d.scans.toLocaleString() : <span className="text-slate-300">—</span>}
+                  </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     {d.total > 0 ? (
                       <span className={d.passing < d.total ? "text-amber-600" : "text-slate-600"}>{d.passing}/{d.total}</span>

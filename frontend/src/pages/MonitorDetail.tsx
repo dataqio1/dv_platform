@@ -58,6 +58,7 @@ function MonitorHealthCard({ tables }: { tables: TableSummary[] }) {
   const total = rows.reduce((a, r) => a + r.total, 0);
   const pass = rows.reduce((a, r) => a + r.pass, 0);
   const pct = total ? Math.round((pass / total) * 100) : 0;
+  const totalScans = tables.reduce((a, t) => a + (t.scan_count ?? 0), 0);
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between">
@@ -80,6 +81,12 @@ function MonitorHealthCard({ tables }: { tables: TableSummary[] }) {
             </span>
           </div>
         ))}
+      </div>
+      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
+        <span className="text-slate-600">Scans</span>
+        <span className="font-medium text-navy">
+          {totalScans.toLocaleString()} across {tables.length} table{tables.length === 1 ? "" : "s"}
+        </span>
       </div>
     </Card>
   );
