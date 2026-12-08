@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from "../types";
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
 import { SourceIcon } from "../components/SourceIcon";
+import { ScheduledIcon } from "../components/ScheduleControl";
 import { PILLARS, fmtWhen, tableStanding } from "./MonitorDetail";
 import { fmtDateTime } from "../tz";
 
@@ -290,7 +291,10 @@ export default function Monitors() {
                   className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
                 >
                   <td className="px-4 py-3">
-                    <div className="font-semibold text-navy">{m.name}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-navy">{m.name}</span>
+                      <ScheduledIcon cron={m.schedule_cron} nextRun={m.next_run ?? null} />
+                    </div>
                     <div className="text-xs text-slate-400">{d.assets} {d.assets === 1 ? "asset" : "assets"}</div>
                   </td>
                   <td className="px-4 py-3">
