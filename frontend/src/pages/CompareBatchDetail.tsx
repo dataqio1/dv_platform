@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
-import type { CompareBatch } from "../types";
+import type { CompareBatch, CompareJob } from "../types";
 import { Button, Card, HealthBadge, Spinner } from "../components/ui";
 import { SortTh, useSort } from "../components/sortable";
 import { ExecutionLog } from "../components/ExecutionLog";
@@ -69,9 +69,18 @@ export default function CompareBatchDetail() {
     }
   };
 
+  // "Differences" sort: a single cross-kind magnitude so you can surface the most-different tables.
+  // count → |src−dst|; schema → type+only mismatches; data → differing + source/target-only rows.
+  const diffCount = (j: CompareJob): number => {
+    const s = (j.summary ?? {}) as Record<string, number>;
+    if (j.kind === "count") return Math.abs((s.src_count ?? 0) - (s.dst_count ?? 0));
+    if (j.kind === "schema") return (s.type_mismatches ?? 0) + (s.source_only ?? 0) + (s.target_only ?? 0);
+    return (s.value_difference_rows ?? s.mismatched_rows ?? 0) + (s.source_only_rows ?? 0) + (s.target_only_rows ?? 0);
+  };
   const jobSort = useSort(batch?.jobs ?? [], {
     table: (j) => j.source?.table || j.name || j.id,
     result: (j) => j.status,
+    summary: (j) => diffCount(j),
   });
 
   if (err) return <p className="text-sm text-rose-600">{err}</p>;
@@ -137,7 +146,7 @@ export default function CompareBatchDetail() {
             <tr>
               <SortTh label="Table" columnKey="table" sort={jobSort.sort} onSort={jobSort.requestSort} className="px-5 py-3 font-medium" />
               <SortTh label="Result" columnKey="result" sort={jobSort.sort} onSort={jobSort.requestSort} className="px-5 py-3 font-medium" />
-              <SortTh label="Summary" sortable={false} sort={jobSort.sort} onSort={jobSort.requestSort} className="px-5 py-3 font-medium" />
+              <SortTh label="Summary" columnKey="summary" sort={jobSort.sort} onSort={jobSort.requestSort} className="px-5 py-3 font-medium" />
               <th className="px-5 py-3" />
             </tr>
           </thead>
