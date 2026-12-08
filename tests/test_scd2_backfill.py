@@ -181,6 +181,67 @@ def test_scd2_backfill_quality_and_rules(client):
     assert all(p["passed"] is False for p in rh["points"])  # every day has a null → fails threshold 0
 
 
+LOBCOLS = [
+    {"name": "CUSTOMER_ID", "data_type": "NUMBER", "nullable": False},
+    {"name": "EMAIL", "data_type": "VARCHAR", "nullable": True},           # normal → distinct computed
+    {"name": "NOTES", "data_type": "CLOB", "nullable": True},              # type-flagged → distinct skipped
+    {"name": "PAYLOAD", "data_type": "VARCHAR", "nullable": True},         # declared small but holds big text
+    {"name": "SRC_EFF_START_TMSP", "data_type": "DATE", "nullable": False},
+    {"name": "SRC_EFF_END_TMSP", "data_type": "DATE", "nullable": False},
+]
+
+
+def test_scd2_backfill_skips_distinct_on_large_and_binary_columns(client):
+    # Golden-rule note: Snowflake VARCHARs are declared at max width regardless of content, so a huge
+    # column can look like a plain VARCHAR. COUNT(DISTINCT) on such columns (and on CLOB/BLOB types)
+    # is meaningless + costly + unsupported on some engines, so the backfill must skip it — detected
+    # by BOTH declared type (NOTES=CLOB) and by sampling the data (PAYLOAD holds >2000-char text).
+    today = datetime.now(UTC).date()
+    window_start = today - timedelta(days=LOOKBACK - 1)
+    big = "x" * 5000  # a document-sized value — over the 2000-char profiler cap
+    rows, cid = [], 0
+    for i in range(LOOKBACK):
+        d = (window_start + timedelta(days=i)).isoformat()
+        cid += 1
+        rows.append({"CUSTOMER_ID": cid, "EMAIL": f"u{cid}@x.com", "NOTES": big, "PAYLOAD": big,
+                     "SRC_EFF_START_TMSP": d, "SRC_EFF_END_TMSP": ACTIVE})
+
+    cidn = client.post(f"{API}/connections", json={
+        "source_type": "local", "name": "lobdw", "auth_method": "none",
+        "coordinates": {"database": "DW", "schema": "GOLD",
+                        "tables": {"CUSTOMER_DIM": {"columns": LOBCOLS, "rows": rows}}},
+    }).json()["data"]["id"]
+    table_ref = "DW.GOLD.CUSTOMER_DIM"
+    client.put(f"{API}/table-metadata/{table_ref}", json={
+        "load_pattern": "scd2", "effective_from_column": "SRC_EFF_START_TMSP",
+        "effective_to_column": "SRC_EFF_END_TMSP", "active_mode": "end_date",
+        "high_date_value": ACTIVE, "open_end_is_null": False,
+    })
+    mid = client.post(f"{API}/monitors", json={
+        "connection_id": cidn, "name": "lob", "scope": {"database": "DW", "schema": "GOLD", "tables": ["CUSTOMER_DIM"]},
+        "lookback_days": LOOKBACK,
+    }).json()["data"]["id"]
+
+    # Backfill must succeed (not blow up on the large columns) and still seed ~30 quality points.
+    assert client.post(f"{API}/monitors/{mid}:run").status_code == 200
+    q = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/pillars/quality/history").json()["data"]
+    assert len(q["points"]) >= LOOKBACK - 1
+
+    def dist(col):
+        ch = client.get(f"{API}/monitors/{mid}/tables/{table_ref}/columns/{col}/history").json()["data"]
+        return ch["metrics"].get("quality.null_rate", []), ch["metrics"].get("quality.distinct_ratio", [])
+
+    # Normal column: both null-rate AND distinct-ratio history.
+    email_nulls, email_dist = dist("EMAIL")
+    assert len(email_nulls) >= LOOKBACK and len(email_dist) >= LOOKBACK
+    # CLOB-typed column: null-rate kept, distinct SKIPPED.
+    notes_nulls, notes_dist = dist("NOTES")
+    assert len(notes_nulls) >= LOOKBACK and notes_dist == []
+    # Declared VARCHAR but sampled values are huge: distinct SKIPPED by the data signal.
+    payload_nulls, payload_dist = dist("PAYLOAD")
+    assert len(payload_nulls) >= LOOKBACK and payload_dist == []
+
+
 def test_scd2_backfill_runs_on_monitor_run(client):
     # The create flow kicks off a full monitor run (:run), NOT the :profile endpoint — assert the
     # backfill fires on that path too (regression: the hook used to only be on :profile).

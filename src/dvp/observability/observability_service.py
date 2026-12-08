@@ -150,6 +150,69 @@ def _history_points_with_band(chron: list, values: list[float]) -> list[dict]:  
     return points
 
 
+def _no_distinct_columns(connector, ref, cols, table_sql, sample=1000, max_len=2000) -> set:  # noqa: ANN001
+    """Column names to SKIP COUNT(DISTINCT) on during a quality backfill: large/binary/
+    semi-structured data where a distinct count is meaningless, expensive, and often
+    un-computable (DISTINCT on a CLOB/VARIANT errors on several engines). Two signals:
+      1. declared type — BLOB/CLOB/NCLOB/VARIANT/OBJECT/ARRAY/… via `is_binary_type`.
+      2. sampled data — Snowflake VARCHARs are declared at the max width (16 MB) regardless of
+         what they actually hold, so the type can't tell us. We sample up to `sample` rows of the
+         columns the type didn't already flag and skip any whose longest value exceeds `max_len`
+         chars (a document/blob, matching the profiler's hard cap in column_profile).
+    Null-rate is still computed for every column (IS NULL is cheap and valid on any type)."""
+    from dvp.services.column_profile import is_binary_type
+
+    skip = {c.name for c in cols if is_binary_type(c.data_type)}
+    ambiguous = [c.name for c in cols if c.name not in skip]
+    if not ambiguous:
+        return skip
+    cols_sql = ", ".join(f'"{n}"' for n in ambiguous)
+    base = f"SELECT {cols_sql} FROM {table_sql}"
+    sample_sql = (
+        connector.sample_sql(base, sample) if hasattr(connector, "sample_sql")
+        else f"{base} LIMIT {int(sample)}"
+    )
+    try:
+        res = connector.execute(sample_sql)
+    except Exception:  # noqa: BLE001 — best-effort: if we can't sample, fall back to type signal only
+        _log.warning("quality_backfill_sample_failed", exc_info=True)
+        return skip
+    # Columns come back in the order we SELECTed (ambiguous), so index positionally — avoids
+    # dialect identifier-casing surprises (Snowflake upppercases unquoted names in result metadata).
+    longest = [0] * len(ambiguous)
+    for row in res.rows:
+        for i in range(len(ambiguous)):
+            v = row[i]
+            if v is None:
+                continue
+            ln = len(v) if isinstance(v, (str, bytes, bytearray)) else len(str(v))
+            if ln > longest[i]:
+                longest[i] = ln
+    skip |= {n for i, n in enumerate(ambiguous) if longest[i] > max_len}
+    return skip
+
+
+def _quality_col_aggs(cols, skip_distinct) -> tuple[list, list]:  # noqa: ANN001
+    """Per-column SELECT fragments + a parse spec for a day-grouped quality query. Every column
+    contributes a null-count; columns NOT in `skip_distinct` also contribute a COUNT(DISTINCT).
+    Returns (fragments, specs) where specs is [(name, null_idx, distinct_idx|None)]; the grouped
+    query's base columns (day, row-count) occupy result indexes 0 and 1."""
+    frags: list[str] = []
+    specs: list[tuple] = []
+    idx = 2
+    for c in cols:
+        frags.append(f'SUM(CASE WHEN "{c.name}" IS NULL THEN 1 ELSE 0 END)')
+        null_idx = idx
+        idx += 1
+        distinct_idx = None
+        if c.name not in skip_distinct:
+            frags.append(f'COUNT(DISTINCT "{c.name}")')
+            distinct_idx = idx
+            idx += 1
+        specs.append((c.name, null_idx, distinct_idx))
+    return frags, specs
+
+
 class ProfilerService:
     def __init__(self, store: MetadataStore, secrets=None) -> None:  # noqa: ANN001
         self.store = store
@@ -834,15 +897,17 @@ class ProfilerService:
         def captured(d):  # noqa: ANN001
             return datetime(d.year, d.month, d.day, tzinfo=UTC)
 
-        cols = [c.name for c in connector.get_schema(ref)]
+        cols = connector.get_schema(ref)
         written = 0
 
         # ---- QUALITY + DISTRIBUTION: ONE grouped query (count + null + distinct per column/day) ----
         if cols:
-            sel = [f"{day_from} AS d", "COUNT(*) AS n"]
-            for c in cols:
-                sel.append(f'SUM(CASE WHEN "{c}" IS NULL THEN 1 ELSE 0 END)')
-                sel.append(f'COUNT(DISTINCT "{c}")')
+            # Large/binary/semi-structured columns (BLOB/CLOB/VARIANT, or oversized Snowflake text
+            # found by sampling) are excluded from COUNT(DISTINCT) — distinct is meaningless there and
+            # errors on several engines. Null-rate is still computed for them.
+            skip_distinct = _no_distinct_columns(connector, ref, cols, table_sql)
+            frags, specs = _quality_col_aggs(cols, skip_distinct)
+            sel = [f"{day_from} AS d", "COUNT(*) AS n", *frags]
             rows = q_rows(f'SELECT {", ".join(sel)} FROM {table_sql} '
                           f'WHERE "{eff_from}" >= {ws} GROUP BY {day_from}')
             if rows is None:
@@ -855,13 +920,15 @@ class ProfilerService:
                         continue
                     ts = captured(d)
                     null_rates = []
-                    for i, c in enumerate(cols):
-                        nr = int(r[2 + 2 * i] or 0) / n
+                    for name, null_idx, distinct_idx in specs:
+                        nr = int(r[null_idx] or 0) / n
                         null_rates.append(nr)
-                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=c)
-                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
-                                        round(int(r[3 + 2 * i] or 0) / n, 6), column=c)
-                        written += 2
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=name)
+                        written += 1
+                        if distinct_idx is not None:
+                            self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
+                                            round(int(r[distinct_idx] or 0) / n, 6), column=name)
+                            written += 1
                     self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_QUALITY_SCORE,
                                     round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
                     written += 1
@@ -931,7 +998,7 @@ class ProfilerService:
         if any((t or {}).get("monitor_id") == monitor_id and (t or {}).get("backfill") for (t,) in seen):
             return {"backfilled": 0, "reason": "already seeded"}
 
-        cols = [c.name for c in connector.get_schema(ref)]
+        cols = connector.get_schema(ref)
         if not cols:
             return {"backfilled": 0, "reason": "no columns"}
         dialect = getattr(connector, "dialect", "sqlite")
@@ -942,10 +1009,10 @@ class ProfilerService:
         whens = " ".join(f"WHEN {_sql_literal(b)} THEN {scd2_date_lit(dialect, d.isoformat())}"
                          for b, d in batch_days.items())
         day_expr = f'CASE "{col}" {whens} END'
-        sel = [f"{day_expr} AS d", "COUNT(*) AS n"]
-        for c in cols:
-            sel.append(f'SUM(CASE WHEN "{c}" IS NULL THEN 1 ELSE 0 END)')
-            sel.append(f'COUNT(DISTINCT "{c}")')
+        # Skip COUNT(DISTINCT) on large/binary/semi-structured columns (same rationale as SCD2).
+        skip_distinct = _no_distinct_columns(connector, ref, cols, table_sql)
+        frags, specs = _quality_col_aggs(cols, skip_distinct)
+        sel = [f"{day_expr} AS d", "COUNT(*) AS n", *frags]
         try:
             rows = connector.execute(
                 f'SELECT {", ".join(sel)} FROM {table_sql} WHERE "{col}" IN ({ids}) GROUP BY {day_expr}'
@@ -973,13 +1040,15 @@ class ProfilerService:
                     continue
                 ts = datetime(d.year, d.month, d.day, tzinfo=UTC)
                 null_rates = []
-                for i, c in enumerate(cols):
-                    nr = int(r[2 + 2 * i] or 0) / n
+                for name, null_idx, distinct_idx in specs:
+                    nr = int(r[null_idx] or 0) / n
                     null_rates.append(nr)
-                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=c)
-                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
-                                    round(min(1.0, int(r[3 + 2 * i] or 0) / n), 6), column=c)
-                    written += 2
+                    self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_NULL_RATE, round(nr, 6), column=name)
+                    written += 1
+                    if distinct_idx is not None:
+                        self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_COL_DISTINCT,
+                                        round(min(1.0, int(r[distinct_idx] or 0) / n), 6), column=name)
+                        written += 1
                 self._bf_metric(s, ctx, ts, table_ref, monitor_id, P.M_QUALITY_SCORE,
                                 round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
                 written += 1
