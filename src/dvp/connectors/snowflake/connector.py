@@ -311,6 +311,28 @@ class SnowflakeConnector(Connector):
             return None
         return int(res.rows[0][0])
 
+    def metadata_row_counts(self, tables: list[TableRef]) -> dict:
+        """Batch estimate: one INFORMATION_SCHEMA query per (database, schema) returns ROW_COUNT for
+        every requested table, instead of a query per table. Returns {(schema, table): int|None}."""
+        out: dict = {}
+        by_scope: dict = {}
+        for t in tables:
+            by_scope.setdefault((t.database, t.schema), set()).add(t.table)
+        for (db, schema), names in by_scope.items():
+            src = f'"{db}".INFORMATION_SCHEMA.TABLES' if db else "INFORMATION_SCHEMA.TABLES"
+            in_list = ", ".join("'" + n.replace("'", "''") + "'" for n in names)
+            try:
+                res = self.execute(
+                    f"SELECT TABLE_NAME, ROW_COUNT FROM {src} "
+                    f"WHERE TABLE_SCHEMA = '{schema}' AND TABLE_NAME IN ({in_list})"
+                )
+                found = {row[0]: (int(row[1]) if row[1] is not None else None) for row in res.rows}
+            except Exception:  # noqa: BLE001 - a bad scope yields no estimates, not an error
+                found = {}
+            for name in names:
+                out[(schema, name)] = found.get(name)
+        return out
+
     def latest_watermark(self, table: TableRef, column: str) -> str | None:
         """MAX of the load watermark. None when the column is entirely null or the table is empty."""
         col = column.replace('"', '""')

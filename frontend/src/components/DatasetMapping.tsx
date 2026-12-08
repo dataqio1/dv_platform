@@ -181,21 +181,23 @@ function SamplePreview({ columns, rows, max = 5 }: { columns: string[]; rows: un
 }
 
 // ─── one selected dataset: approx count + lazy sample preview ─────────────────
-function DatasetRow({ d, connName, onRemove, onUpdate }: { d: Dataset; connName: string; onRemove: () => void; onUpdate: (patch: Partial<Dataset>) => void }) {
-  const [count, setCount] = useState<{ count: number | null; approx: boolean } | null>(null);
+function DatasetRow({ d, connName, onRemove, onUpdate, count: countProp }: { d: Dataset; connName: string; onRemove: () => void; onUpdate: (patch: Partial<Dataset>) => void; count?: { count: number | null; approx: boolean | null } }) {
+  const [countState, setCount] = useState<{ count: number | null; approx: boolean | null } | null>(null);
   const [open, setOpen] = useState(false);
   const [showFilter, setShowFilter] = useState(!!d.filter);
   const [editing, setEditing] = useState(false);  // SQL datasets: inline query editor
   const [sample, setSample] = useState<{ columns: string[]; rows: unknown[][] } | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const sqlPreview = useSqlPreview(d.connId, d.db);  // used only for SQL datasets
+  // Prefer the batched count from the parent; only self-fetch if it wasn't provided.
+  const count = countProp !== undefined ? countProp : countState;
 
   useEffect(() => {
-    if (d.kind !== "table" || !d.schema) return;
+    if (countProp !== undefined || d.kind !== "table" || !d.schema) return;
     let alive = true;
     api.rowCount(d.connId, d.schema, d.name, d.db).then((r) => alive && setCount(r.data)).catch(() => undefined);
     return () => { alive = false; };
-  }, [d.connId, d.schema, d.name, d.db, d.kind]);
+  }, [d.connId, d.schema, d.name, d.db, d.kind, countProp]);
 
   const loadSample = () => {
     if (sample || d.kind !== "table" || !d.schema) { setOpen((o) => !o); return; }
@@ -597,6 +599,36 @@ export function DatasetListPanel({
   const remove = (id: string) => onChange(datasets.filter((d) => d.id !== id));
   const sqlDatasets = datasets.filter((d) => d.kind === "sql");
 
+  // Batch row counts: one request per connection for ALL its selected tables (instead of one
+  // request per table row). Keyed by connId|db|schema|name. The warehouse side returns the cheap
+  // metadata estimate in a single query and caches it — no per-table COUNT(*) scans.
+  const rck = (x: Dataset) => `${x.connId}|${x.db || ""}|${x.schema || ""}|${x.name}`;
+  const [counts, setCounts] = useState<Record<string, { count: number | null; approx: boolean | null }>>({});
+  const tableSig = datasets.filter((d) => d.kind === "table" && d.schema).map(rck).sort().join("§");
+  useEffect(() => {
+    const tbls = datasets.filter((d) => d.kind === "table" && d.schema);
+    if (tbls.length === 0) return;
+    const byConn = new Map<string, Dataset[]>();
+    for (const d of tbls) byConn.set(d.connId, [...(byConn.get(d.connId) ?? []), d]);
+    let alive = true;
+    byConn.forEach((ds, cid) => {
+      const items = ds.map((d) => ({ schema: d.schema as string, table: d.name, database: d.db || undefined }));
+      api.rowCounts(cid, items).then((r) => {
+        if (!alive) return;
+        setCounts((prev) => {
+          const next = { ...prev };
+          for (const d of ds) {
+            const v = r.data.counts[`rowcount:${d.db || ""}:${d.schema}:${d.name}`];
+            if (v) next[rck(d)] = { count: v.count, approx: v.approx };
+          }
+          return next;
+        });
+      }).catch(() => undefined);
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableSig]);
+
   return (
     <div className="space-y-3">
       <div>
@@ -649,7 +681,7 @@ export function DatasetListPanel({
             <p className="px-3 py-6 text-center text-xs text-slate-400">Nothing selected yet — pick tables or add a SQL query.</p>
           ) : (
             <div className="max-h-[36rem] overflow-auto">
-              {datasets.map((d) => <DatasetRow key={d.id} d={d} connName={connName(d.connId)} onRemove={() => remove(d.id)} onUpdate={(patch) => update(d.id, patch)} />)}
+              {datasets.map((d) => <DatasetRow key={d.id} d={d} connName={connName(d.connId)} onRemove={() => remove(d.id)} onUpdate={(patch) => update(d.id, patch)} count={d.kind === "table" ? (counts[rck(d)] ?? null) : undefined} />)}
             </div>
           )}
         </div>

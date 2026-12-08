@@ -154,10 +154,25 @@ def row_count(
     table: str = Query(...),
     database: str | None = Query(None),
 ) -> ApiResponse[dict]:
-    """Approximate row count for a table (warehouse metadata estimate, else COUNT(*))."""
+    """Approximate row count for a table (warehouse metadata estimate; no COUNT(*) scan)."""
     return _lift(
         CatalogService(container.metadata, container.secrets).row_count(
             ctx, connection_id, schema, table, database
+        )
+    )
+
+
+@router.post("/{connection_id}/rowcount:batch")
+def row_counts(
+    connection_id: str, body: dict, ctx: ContextDep, container: ContainerDep
+) -> ApiResponse[dict]:
+    """Approximate row counts for MANY tables in one request (the picker asks for all its tables at
+    once). Body: {items: [{schema, table, database?}]}. Returns {counts: {key: {count, approx}}}
+    keyed by 'rowcount:<db>:<schema>:<table>'."""
+    items = body.get("items") if isinstance(body, dict) else None
+    return ApiResponse.ok(
+        CatalogService(container.metadata, container.secrets).row_counts(
+            ctx, connection_id, items if isinstance(items, list) else []
         )
     )
 

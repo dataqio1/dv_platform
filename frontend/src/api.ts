@@ -182,6 +182,14 @@ export const api = {
         schema
       )}&table=${encodeURIComponent(table)}${database ? `&database=${encodeURIComponent(database)}` : ""}`
     ),
+  // Batch row counts for many tables in one request (one warehouse metadata query, cached).
+  // Returns a map keyed by `rowcount:<db>:<schema>:<table>`.
+  rowCounts: (connectionId: string, items: { schema: string; table: string; database?: string }[]) =>
+    call<{ counts: Record<string, { count: number | null; approx: boolean | null }> }>(
+      "POST",
+      `/connections/${seg(connectionId)}/rowcount:batch`,
+      { items },
+    ),
   // a few preview rows from a table/view
   sampleRows: (connectionId: string, schema: string, table: string, limit = 20, database?: string) =>
     call<{ columns: string[]; rows: unknown[][] }>(
