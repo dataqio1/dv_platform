@@ -13,7 +13,7 @@ from dvp.core.cron import next_due
 from dvp.core.errors import NotFoundError, ValidationError
 from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.base import utcnow
-from dvp.db.models import Connection, DQRule, Incident, Monitor, MonitorRun, User
+from dvp.db.models import Connection, DQRule, Incident, Metric, Monitor, MonitorRun, User
 from dvp.db.session import MetadataStore
 from dvp.services import audit
 
@@ -127,6 +127,7 @@ class MonitorService:
             )
             s.add(m)
             s.flush()
+            adopted = self._adopt_history(s, ctx, m)
             audit.record(
                 s,
                 ctx,
@@ -138,9 +139,70 @@ class MonitorService:
                     "description": description,
                     "connection_id": connection_id,
                     "scope": scope,
+                    **({"adopted_history_tables": adopted} if adopted else {}),
                 },
             )
             return _monitor_dict(m)
+
+    @staticmethod
+    def _scope_table_refs(scope: dict) -> list[str]:
+        """FQNs for the tables a monitor scopes — db.schema.table (empty parts dropped), matching
+        how runs/metrics store table_ref."""
+        if not isinstance(scope, dict):
+            return []
+        db, sch = scope.get("database"), scope.get("schema")
+        refs = []
+        for t in scope.get("tables") or []:
+            if not t:
+                continue
+            refs.append(".".join(str(p) for p in (db, sch, t) if p))
+        return refs
+
+    def _adopt_history(self, s, ctx, monitor) -> list[str]:  # noqa: ANN001
+        """Re-point observability history (metrics + runs) for this monitor's scoped tables from
+        any prior DELETED monitor in the group onto the new one. Monitors are soft-deleted (their
+        scan history is kept), so re-creating a monitor over the same tables would otherwise orphan
+        its 30-day trend under the old id. Adopting only from deleted monitors never steals history
+        from a live one. Returns the table_refs that gained history."""
+        refs = self._scope_table_refs(monitor.scope)
+        if not refs:
+            return []
+        deleted_ids = set(
+            s.scalars(
+                select(Monitor.id).where(
+                    Monitor.group_id == ctx.group_id,
+                    Monitor.status == "deleted",
+                    Monitor.id != monitor.id,
+                )
+            ).all()
+        )
+        if not deleted_ids:
+            return []
+        adopted: set[str] = set()
+        # Runs carry monitor_id as a column → re-point directly.
+        for run in s.scalars(
+            select(MonitorRun).where(
+                MonitorRun.group_id == ctx.group_id,
+                MonitorRun.table_ref.in_(refs),
+                MonitorRun.monitor_id.in_(deleted_ids),
+            )
+        ).all():
+            run.monitor_id = monitor.id
+            adopted.add(run.table_ref)
+        # Metrics carry monitor_id inside the tags JSON → rewrite the tag. (Also flips any backfill
+        # points, so the first run's backfill gate sees history and won't re-seed duplicates.)
+        for mt in s.scalars(
+            select(Metric).where(
+                Metric.group_id == ctx.group_id,
+                Metric.table_ref.in_(refs),
+            )
+        ).all():
+            tags = dict(mt.tags or {})
+            if tags.get("monitor_id") in deleted_ids:
+                tags["monitor_id"] = monitor.id
+                mt.tags = tags
+                adopted.add(mt.table_ref)
+        return sorted(adopted)
 
     def update(self, ctx: TenantContext, monitor_id: str, fields: dict) -> dict:
         """Rename and/or rewrite the description. Unchanged fields are not audited."""
