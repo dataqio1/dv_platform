@@ -231,7 +231,10 @@ class MonitorRunner:
                     _log.warning("batch_quality_backfill_failed", exc_info=True)
             rcount = 0
             for rd in rule_dicts:
-                if rd["state"] not in _ACTIVE_STATES:
+                # Evaluate suggested rules too, so the panel shows real Pass/Fail instead of
+                # "No data" — but record_result only ALERTS for accepted (enabled/active) rules.
+                # Only an explicitly disabled rule is skipped entirely.
+                if rd["state"] == "disabled":
                     continue
                 if rd.get("table_ref") not in (None, fqn):
                     continue

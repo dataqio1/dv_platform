@@ -975,7 +975,9 @@ class ProfilerService:
         win_sql = f'(SELECT * FROM {table_sql} WHERE "{eff_from}" >= {ws}) sub'
         skipped: list[str] = []
         for rd in rule_dicts:
-            if rd.get("state") not in ("enabled", "active") or rd.get("table_ref") not in (None, table_ref):
+            # Suggested rules are backfilled too (so the panel shows history, not "No data");
+            # record_result won't alert for them. Only a disabled rule is skipped entirely.
+            if rd.get("state") == "disabled" or rd.get("table_ref") not in (None, table_ref):
                 continue
             if rd["type"] not in DAY_GROUPABLE_RULE_TYPES:
                 skipped.append(rd["name"])  # not per-day-groupable — accrues from daily runs
@@ -2011,6 +2013,7 @@ class RuleEvaluationService:
             )
             rule_name = rule.name
             rule_severity = rule.severity
+            rule_state = rule.state
             rule_dim = (rule.config or {}).get("dimension", "quality")
             observed = rr.observed or {}
             result = {
@@ -2024,34 +2027,37 @@ class RuleEvaluationService:
                 "failing_keys": [] if passed else list(observed.get("failing_keys") or []),
                 "sample_sql": None if passed else observed.get("sample_sql"),
             }
-        # A failing rule opens an incident (deduped); a passing one resolves it.
-        from dvp.observability.incidents import IncidentService
+        # A failing rule opens an incident (deduped); a passing one resolves it — but ONLY for
+        # accepted rules. Suggested rules are evaluated for visibility (so the panel shows Pass/Fail
+        # instead of "No data"), yet must not alert until the user accepts them.
+        if rule_state in ("enabled", "active"):
+            from dvp.observability.incidents import IncidentService
 
-        inc = IncidentService(self.store)
-        key = f"rule:{rule_id}"
-        if not bool(passed):
-            inc.open_or_update(
-                ctx,
-                monitor_id=monitor_id,
-                table_ref=table_ref,
-                dedup_key=key,
-                kind="rule",
-                dimension=rule_dim,
-                severity=rule_severity,
-                dq_rule_id=rule_id,
-                summary=f"Rule '{rule_name}' failed on {(table_ref or '').split('.')[-1]}: "
-                f"value {metric_value} vs threshold {threshold}",
-                evidence={
-                    "rule_id": rule_id,
-                    "rule_name": rule_name,
-                    "value": metric_value,
-                    "threshold": threshold,
-                    "failing_keys": result["failing_keys"],
-                    "sample_sql": result["sample_sql"],
-                },
-            )
-        else:
-            inc.resolve_by_key(ctx, key)
+            inc = IncidentService(self.store)
+            key = f"rule:{rule_id}"
+            if not bool(passed):
+                inc.open_or_update(
+                    ctx,
+                    monitor_id=monitor_id,
+                    table_ref=table_ref,
+                    dedup_key=key,
+                    kind="rule",
+                    dimension=rule_dim,
+                    severity=rule_severity,
+                    dq_rule_id=rule_id,
+                    summary=f"Rule '{rule_name}' failed on {(table_ref or '').split('.')[-1]}: "
+                    f"value {metric_value} vs threshold {threshold}",
+                    evidence={
+                        "rule_id": rule_id,
+                        "rule_name": rule_name,
+                        "value": metric_value,
+                        "threshold": threshold,
+                        "failing_keys": result["failing_keys"],
+                        "sample_sql": result["sample_sql"],
+                    },
+                )
+            else:
+                inc.resolve_by_key(ctx, key)
         return result
 
     def history(self, ctx: TenantContext, monitor_id: str, rule_id: str, limit: int = 100) -> dict:
