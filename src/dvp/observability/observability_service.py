@@ -872,7 +872,6 @@ class ProfilerService:
         backfilled — they accrue from daily runs — and are reported in `skipped_rules`."""
         from datetime import date as _date
 
-        from dvp.observability.evaluator import DAY_GROUPABLE_RULE_TYPES, build_sql
         from dvp.services.table_metadata import TableMetadataService, scd2_date_lit, scd2_day_expr
 
         meta = TableMetadataService(self.store).resolve(ctx, table_ref)
@@ -959,46 +958,12 @@ class ProfilerService:
                                     round(100 * (1 - sum(null_rates) / len(null_rates)), 2))
                     written += 1
 
-        # ---- DQ RULES: ONE grouped query per per-row rule, over the window's daily-load rows ----
-        rsvc = RuleEvaluationService(self.store)
-        with self.store.session(ctx) as s:
-            rule_dicts = [
-                _rule_dict(r)
-                for r in s.scalars(
-                    select(DQRule).where(
-                        DQRule.monitor_id == monitor_id,
-                        DQRule.group_id == ctx.group_id,
-                        DQRule.is_deleted == False,  # noqa: E712
-                    )
-                ).all()
-            ]
-        win_sql = f'(SELECT * FROM {table_sql} WHERE "{eff_from}" >= {ws}) sub'
-        skipped: list[str] = []
-        for rd in rule_dicts:
-            # Suggested rules are backfilled too (so the panel shows history, not "No data");
-            # record_result won't alert for them. Only a disabled rule is skipped entirely.
-            if rd.get("state") == "disabled" or rd.get("table_ref") not in (None, table_ref):
-                continue
-            if rd["type"] not in DAY_GROUPABLE_RULE_TYPES:
-                skipped.append(rd["name"])  # not per-day-groupable — accrues from daily runs
-                continue
-            try:
-                sql = build_sql(rd, win_sql, dialect=dialect, day_expr=day_from)
-            except Exception:  # noqa: BLE001
-                skipped.append(rd["name"])
-                continue
-            for r in q_rows(sql) or []:
-                d = to_day(r[0])
-                if d is None:
-                    continue
-                rsvc.record_result(ctx, monitor_id, rd["id"], {
-                    "ts": captured(d).isoformat(), "table_ref": table_ref,
-                    "metric_value": None if r[1] is None else float(r[1]),
-                })
-                written += 1
-        if skipped:
-            _log.info("scd2_quality_backfill_skipped_rules", rules=skipped)
-        return {"backfilled": written, "skipped_rules": skipped}
+        # DQ-rule pass/fail is deliberately NOT backfilled. A rule's threshold/bounds are a
+        # point-in-time choice (e.g. a range learned from current data); applying it to reconstructed
+        # historical rows fabricates anachronistic "failures" that make a brand-new monitor look
+        # broken. Only the metric FACTS above (volume / null-rate / distinct / quality score) carry
+        # history — rules accrue real pass/fail from live runs going forward.
+        return {"backfilled": written, "skipped_rules": []}
 
     def backfill_batch_quality(self, ctx, monitor_id, table_ref, connector, ref,  # noqa: ANN001
                                batch_id_column, batch_days) -> dict:

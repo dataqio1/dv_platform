@@ -67,6 +67,10 @@ export default function Monitors() {
     const id = (location.state as { scanningMonitorId?: string } | null)?.scanningMonitorId;
     return new Set(id ? [id] : []);
   });
+  // Monitors with an in-flight run RIGHT NOW (from the server's active-run markers) — so a scan
+  // started anywhere (not just via the Create flow) shows "Processing…" instead of a half-scanned
+  // "Needs attention".
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [summary, setSummary] = useState<MonitorSummary | null>(null);
   const [monitors, setMonitors] = useState<Monitor[] | null>(null);
   const [tablesBy, setTablesBy] = useState<Record<string, TableSummary[]>>({});
@@ -78,6 +82,9 @@ export default function Monitors() {
 
   const load = (silent = false) => {
     if (!silent) setReady(false);
+    api.activeMonitorRuns()
+      .then((r) => setRunningIds(new Set(r.data.filter((o) => o.status === "running").map((o) => o.monitor_id))))
+      .catch(() => setRunningIds(new Set()));
     api.monitorsSummary().then((r) => setSummary(r.data)).catch(() => setSummary(null));
     api.listConnections().then((r) => setConns(Object.fromEntries(r.data.map((c) => [c.id, c])))).catch(() => undefined);
     api.listIncidents(true).then((r) => setIncidents(r.data)).catch(() => setIncidents([]));
@@ -101,7 +108,7 @@ export default function Monitors() {
 
   // While a first scan is running, refresh the list so the user sees it flip from "Processing…"
   // to its real status (safety cap so a failed/slow scan doesn't poll forever).
-  const isScanning = scanning.size > 0;
+  const isScanning = scanning.size > 0 || runningIds.size > 0;
   useEffect(() => {
     if (!isScanning) return;
     const iv = setInterval(() => load(true), 3000);  // silent refresh — no loading flicker
@@ -298,7 +305,7 @@ export default function Monitors() {
                     <div className="text-xs text-slate-400">{d.assets} {d.assets === 1 ? "asset" : "assets"}</div>
                   </td>
                   <td className="px-4 py-3">
-                    {scanning.has(m.id) ? (
+                    {scanning.has(m.id) || runningIds.has(m.id) ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-700 ring-1 ring-teal/20">
                         <span className="h-3 w-3 animate-spin rounded-full border-2 border-teal-300 border-t-teal-600" />
                         Processing…

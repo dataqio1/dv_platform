@@ -174,11 +174,13 @@ def test_scd2_backfill_quality_and_rules(client):
     assert len(nulls) >= LOOKBACK and {round(p["value"], 1) for p in nulls} == {0.5}
     assert len(ch["metrics"].get("quality.distinct_ratio", [])) >= LOOKBACK
 
-    # DQ-rule history: ~30 backfilled daily results (1 violation/day), plus the live full-table run.
+    # DQ-rule pass/fail is NOT backfilled: applying a rule to reconstructed history fabricates
+    # anachronistic failures (a brand-new monitor must not look broken). The rule gets its result
+    # from the live run only — the metric trends above carry the history, not the rule.
     rh = client.get(f"{API}/monitors/{mid}/rules/{rid}/history").json()["data"]
-    daily = [p for p in rh["points"] if p["value"] == 1.0]
-    assert len(daily) >= LOOKBACK  # one per backfilled day (not a single point)
-    assert all(p["passed"] is False for p in rh["points"])  # every day has a null → fails threshold 0
+    assert len(rh["points"]) <= 1  # just the live run, not ~30 fabricated daily points
+    if rh["points"]:
+        assert rh["points"][-1]["passed"] is False  # current data has a null → the live check fails
 
 
 LOBCOLS = [
