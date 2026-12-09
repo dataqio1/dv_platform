@@ -82,9 +82,6 @@ export default function Monitors() {
 
   const load = (silent = false) => {
     if (!silent) setReady(false);
-    api.activeMonitorRuns()
-      .then((r) => setRunningIds(new Set(r.data.filter((o) => o.status === "running").map((o) => o.monitor_id))))
-      .catch(() => setRunningIds(new Set()));
     api.monitorsSummary().then((r) => setSummary(r.data)).catch(() => setSummary(null));
     api.listConnections().then((r) => setConns(Object.fromEntries(r.data.map((c) => [c.id, c])))).catch(() => undefined);
     api.listIncidents(true).then((r) => setIncidents(r.data)).catch(() => setIncidents([]));
@@ -106,8 +103,21 @@ export default function Monitors() {
   };
   useEffect(load, []);
 
-  // While a first scan is running, refresh the list so the user sees it flip from "Processing…"
-  // to its real status (safety cap so a failed/slow scan doesn't poll forever).
+  // Light, always-on poll for in-flight runs (cheap query; returns [] when idle). A scan started
+  // anywhere — the Create flow, "Check now", a schedule — flips its row to "Processing…" within a
+  // few seconds, independent of how we got here or any nav state. This is the reliable signal; the
+  // Create flow's nav-seed just avoids the first few seconds of lag.
+  useEffect(() => {
+    const tick = () => api.activeMonitorRuns()
+      .then((r) => setRunningIds(new Set(r.data.filter((o) => o.status === "running").map((o) => o.monitor_id))))
+      .catch(() => undefined);
+    tick();
+    const iv = setInterval(tick, 4000);
+    return () => clearInterval(iv);
+  }, []);
+
+  // While a scan is running, refresh the list too so a monitor flips from "Processing…" to its real
+  // status when it lands (safety cap so a failed/slow scan doesn't poll the full list forever).
   const isScanning = scanning.size > 0 || runningIds.size > 0;
   useEffect(() => {
     if (!isScanning) return;

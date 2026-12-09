@@ -46,6 +46,15 @@ export interface FreshnessSuggestion {
   loads_observed?: number;
 }
 
+/** The recommended daily run time: just after the detected load deadline (+ its grace + a small
+ *  buffer), wrapped to 24h. So the check fires once the data is expected to have landed, instead of
+ *  a fixed 06:00. */
+export function runTimeAfterLoad(deadlineTime: string | undefined, graceMinutes: number | undefined): string {
+  const [h, m] = (deadlineTime || "06:00").split(":").map(Number);
+  const total = (((h * 60 + m + (graceMinutes || 0) + 5) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
 export const DEFAULT_CHECKS: ChecksConfig = {
   freshness: { mode: "staleness", warnHours: 24, errorHours: 72, cadenceHours: 24, source: "auto", deadlineTime: "06:00", graceMinutes: 30 },
   volume: { direction: "drop", warnPct: 20, errorPct: 50, baselineDays: 7 },
@@ -128,8 +137,14 @@ export function ConfigureChecks({
         setInferMsg("Not enough load history yet — let the monitor run a few cycles.");
         return;
       }
+      // Auto-detect the run time too: when the load has a detected daily deadline, run the daily
+      // check just after it (deadline + grace) instead of the fixed 06:00.
+      const autoRunAt = s.mode === "deadline" && s.deadline_time
+        ? runTimeAfterLoad(s.deadline_time, s.grace_minutes)
+        : value.scheduleTime;
       onChange({
         ...value,
+        scheduleTime: autoRunAt,
         freshness: {
           ...value.freshness,
           mode: s.mode,
@@ -500,7 +515,17 @@ export function ConfigureChecks({
             </div>
             {value.schedule === "daily" ? (
               <div>
-                <Lbl>Run at (UTC)</Lbl>
+                <Lbl>
+                  Run at (UTC)
+                  <button
+                    type="button"
+                    onClick={() => set("scheduleTime", runTimeAfterLoad(value.freshness.deadlineTime, value.freshness.graceMinutes))}
+                    title="Set to just after the detected load (deadline + grace)"
+                    className="ml-2 text-[11px] font-medium text-teal-700 hover:underline"
+                  >
+                    ⟳ auto-detect
+                  </button>
+                </Lbl>
                 <input type="time" className={numCls} value={value.scheduleTime}
                   onChange={(e) => set("scheduleTime", e.target.value)} />
               </div>
