@@ -33,7 +33,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,snowflake,oracle,files,aws,pdf]"
       - name: pytest (excluding live warehouse tests)
-        run: pytest --ignore=tests/live -q
+        # `python -m pytest` (not the bare `pytest` console script) puts the repo root on sys.path,
+        # so cross-test helper imports like `from tests.test_integrations import ...` resolve.
+        run: python -m pytest --ignore=tests/live -q
 
   # ---------------------------------------------------------------------------
   # BLOCKING gate: the frontend must type-check, bundle, and pass its unit tests.
