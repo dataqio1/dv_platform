@@ -138,6 +138,55 @@ function RuleRow({
     }
   };
 
+  // --- edit / enable / delete ---
+  const cfg = (rule.config ?? {}) as Record<string, unknown>;
+  const [editing, setEditing] = useState(false);
+  const [sev, setSev] = useState(rule.severity);
+  const [thr, setThr] = useState(cfg.threshold != null ? String(cfg.threshold) : "");
+  const [minV, setMinV] = useState(cfg.min_value != null ? String(cfg.min_value) : "");
+  const [maxV, setMaxV] = useState(cfg.max_value != null ? String(cfg.max_value) : "");
+  const [expr, setExpr] = useState(cfg.expression != null ? String(cfg.expression) : "");
+
+  const saveEdit = async () => {
+    setBusy(true);
+    try {
+      const config: Record<string, unknown> = { ...cfg };
+      if (rule.type === "range") {
+        if (minV !== "") config.min_value = Number(minV); else delete config.min_value;
+        if (maxV !== "") config.max_value = Number(maxV); else delete config.max_value;
+      } else if (thr !== "") {
+        config.threshold = Number(thr);
+      }
+      if (rule.type === "custom_sql" && expr) config.expression = expr;
+      await api.updateRule(monitorId, rule.id, { severity: sev, config });
+      setEditing(false);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setRuleState = async (state: string) => {
+    setBusy(true);
+    try {
+      await api.updateRule(monitorId, rule.id, { state });
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!window.confirm(`Delete rule "${rule.name}"? This can't be undone.`)) return;
+    setBusy(true);
+    try {
+      await api.deleteRule(monitorId, rule.id);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const latest = rule.latest;
   return (
     <div className="rounded-lg border border-slate-100">
@@ -219,6 +268,74 @@ function RuleRow({
               Record
             </Button>
           </div>
+
+          {/* Edit / accept / remove */}
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+            <Button variant="ghost" onClick={() => setEditing((e) => !e)} disabled={busy}>
+              {editing ? "Cancel" : "Edit"}
+            </Button>
+            {rule.state === "suggested" || rule.state === "disabled" ? (
+              <Button variant="ghost" onClick={() => setRuleState("enabled")} disabled={busy}>
+                {rule.state === "suggested" ? "Accept" : "Enable"}
+              </Button>
+            ) : (
+              <Button variant="ghost" onClick={() => setRuleState("disabled")} disabled={busy}>
+                Disable
+              </Button>
+            )}
+            <button
+              onClick={remove}
+              disabled={busy}
+              className="ml-auto text-xs font-medium text-slate-400 hover:text-rose-600 disabled:opacity-50"
+            >
+              Remove rule
+            </button>
+          </div>
+
+          {editing && (
+            <div className="mt-3 space-y-3 rounded-lg bg-slate-50 p-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="w-32">
+                  <Field label="Severity">
+                    <select
+                      value={sev}
+                      onChange={(e) => setSev(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm outline-none focus:border-teal"
+                    >
+                      {["critical", "warning", "info"].map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                {rule.type === "range" ? (
+                  <>
+                    <div className="w-28">
+                      <Field label="Min value"><TextInput type="number" value={minV} onChange={(e) => setMinV(e.target.value)} placeholder="min" /></Field>
+                    </div>
+                    <div className="w-28">
+                      <Field label="Max value"><TextInput type="number" value={maxV} onChange={(e) => setMaxV(e.target.value)} placeholder="max" /></Field>
+                    </div>
+                  </>
+                ) : (
+                  <div className="w-28">
+                    <Field label="Threshold"><TextInput type="number" value={thr} onChange={(e) => setThr(e.target.value)} placeholder="0" /></Field>
+                  </div>
+                )}
+              </div>
+              {rule.type === "custom_sql" && (
+                <Field label="SQL expression">
+                  <textarea
+                    value={expr}
+                    onChange={(e) => setExpr(e.target.value)}
+                    rows={3}
+                    className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal"
+                  />
+                </Field>
+              )}
+              <Button onClick={saveEdit} disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button>
+            </div>
+          )}
         </div>
       )}
     </div>

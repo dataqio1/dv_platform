@@ -453,6 +453,11 @@ export const api = {
     call<Rule[]>("GET", `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/rules`),
   createRule: (monitorId: string, body: Record<string, unknown>) =>
     call<Rule>("POST", `/monitors/${seg(monitorId)}/rules`, body),
+  // Edit a rule (thresholds/range bounds via `config`, severity, state=enabled/disabled, …).
+  updateRule: (monitorId: string, ruleId: string, body: Record<string, unknown>) =>
+    call<Rule>("PATCH", `/monitors/${seg(monitorId)}/rules/${seg(ruleId)}`, body),
+  deleteRule: (monitorId: string, ruleId: string) =>
+    call<unknown>("DELETE", `/monitors/${seg(monitorId)}/rules/${seg(ruleId)}`),
   // Generate suggested rules from a sample (latest watermark batch, else N rows); nothing saved.
   suggestRulesFromSample: (monitorId: string, body: { level: number; sample_size?: number }) =>
     call<{ level: number; sample_size: number; sampled: number; watermark_used: boolean; table_ref: string; rules: Record<string, unknown>[] }>(
