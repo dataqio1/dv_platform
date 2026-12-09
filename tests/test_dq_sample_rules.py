@@ -47,7 +47,8 @@ def test_suggest_from_sample_generates_rules_and_saves_nothing(client):
     assert "not_null__AMT" in names
     assert "not_null__NOTE" not in names  # NOTE has a null → no not_null rule
     assert any(n.startswith("null_rate__NOTE") for n in names)  # partial-null → null_rate
-    assert any(n.startswith("range__AMT") for n in names)       # numeric range
+    # No auto range rule: a sample-derived min/max would false-positive on the full data.
+    assert not any(n.startswith("range__") for n in names)
     assert all(r["state"] == "suggested" for r in d["rules"])
 
     # Nothing was persisted — the monitor still has no rules.

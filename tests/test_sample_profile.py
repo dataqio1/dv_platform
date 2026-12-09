@@ -40,7 +40,8 @@ def test_generated_rules_scale_with_level():
     l3 = {r["name"] for r in generate_rules(p, 3)}
     assert "not_null__ID" in l1 and "not_null__EMAIL" in l1
     assert l1 <= l2 <= l3                      # cumulative
-    assert any(n.startswith("range__AMT") for n in l2)       # numeric range at L2
+    # No auto range rule at any level — a sample-derived min/max would false-positive on full data.
+    assert not any(n.startswith("range__") for n in l1 | l2 | l3)
     assert any(n.startswith("null_rate__NOTE") for n in l2)  # partial-null → null_rate at L2
     assert any(n.startswith("regex_email__EMAIL") for n in l3)  # email regex at L3
 
