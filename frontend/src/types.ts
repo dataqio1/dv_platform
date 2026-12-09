@@ -408,6 +408,7 @@ export interface Monitor {
   schedule_label?: string;
   next_run?: string | null;
   last_run_at?: string | null;
+  running?: boolean; // an in-flight scan right now → show "Processing"
   created_at?: string | null;
   created_by?: string | null;
   created_by_name?: string | null;

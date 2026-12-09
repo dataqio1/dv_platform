@@ -117,8 +117,10 @@ export default function Monitors() {
   }, []);
 
   // While a scan is running, refresh the list too so a monitor flips from "Processing…" to its real
-  // status when it lands (safety cap so a failed/slow scan doesn't poll the full list forever).
-  const isScanning = scanning.size > 0 || runningIds.size > 0;
+  // status when it lands. Driven by the server's `running` flag (authoritative), plus the nav-seed
+  // and the active-runs poll as belt-and-suspenders.
+  const isScanning =
+    scanning.size > 0 || runningIds.size > 0 || !!monitors?.some((m) => m.running);
   useEffect(() => {
     if (!isScanning) return;
     const iv = setInterval(() => load(true), 3000);  // silent refresh — no loading flicker
@@ -315,7 +317,7 @@ export default function Monitors() {
                     <div className="text-xs text-slate-400">{d.assets} {d.assets === 1 ? "asset" : "assets"}</div>
                   </td>
                   <td className="px-4 py-3">
-                    {scanning.has(m.id) || runningIds.has(m.id) ? (
+                    {m.running || scanning.has(m.id) || runningIds.has(m.id) ? (
                       <span className="inline-flex items-center gap-1.5 rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-700 ring-1 ring-teal/20">
                         <span className="h-3 w-3 animate-spin rounded-full border-2 border-teal-300 border-t-teal-600" />
                         Processing…

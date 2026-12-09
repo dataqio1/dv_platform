@@ -6,6 +6,8 @@ soft so historical run results stay interpretable.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from sqlalchemy import func, select
 
 from dvp.core.cron import is_valid as cron_is_valid
@@ -333,9 +335,11 @@ class MonitorService:
                 )
             ).all()
             lasts = _last_runs(s, ctx.group_id, [m.id for m in rows])
+            running = _running_monitor_ids(s, ctx.group_id, [m.id for m in rows])
             names = _creator_names(s, [m.created_by for m in rows])
             return [
-                _monitor_dict(m, last_run=lasts.get(m.id), creator_name=names.get(m.created_by))
+                _monitor_dict(m, last_run=lasts.get(m.id), creator_name=names.get(m.created_by),
+                              running=m.id in running)
                 for m in rows
             ]
 
@@ -624,6 +628,27 @@ class RuleService:
         return rule
 
 
+def _running_monitor_ids(s, group_id: str, monitor_ids: list[str]) -> set:  # noqa: ANN001
+    """Monitors with an in-flight scan right now — the short-lived 'running' marker (table_ref NULL)
+    that run_monitor writes at the start and keeps bumping (updated_at) as tables land, removes on
+    completion. 'running' only if it progressed recently (a dead run would be stale). Surfaced on
+    the list so the UI shows 'Processing' without a separate active-runs call racing the data."""
+    if not monitor_ids:
+        return set()
+    cutoff = utcnow() - timedelta(minutes=30)
+    return set(
+        s.scalars(
+            select(MonitorRun.monitor_id).where(
+                MonitorRun.group_id == group_id,
+                MonitorRun.monitor_id.in_(monitor_ids),
+                MonitorRun.table_ref.is_(None),
+                MonitorRun.status == "running",
+                MonitorRun.updated_at >= cutoff,
+            )
+        ).all()
+    )
+
+
 def _last_runs(s, group_id: str, monitor_ids: list[str]) -> dict:  # noqa: ANN001
     if not monitor_ids:
         return {}
@@ -652,12 +677,13 @@ def _creator_names(s, user_ids) -> dict:  # noqa: ANN001
     return {uid: (dn or em or uid) for uid, dn, em in rows}
 
 
-def _monitor_dict(m: Monitor, last_run=None, creator_name=None) -> dict:  # noqa: ANN001
+def _monitor_dict(m: Monitor, last_run=None, creator_name=None, running: bool = False) -> dict:  # noqa: ANN001
     nxt = next_due(m.schedule_cron, utcnow()) if m.schedule_cron else None
     return {
         "id": m.id,
         "connection_id": m.connection_id,
         "name": m.name,
+        "running": running,  # an in-flight scan right now → the UI shows "Processing"
         "created_by": m.created_by,
         "created_by_name": creator_name,
         "description": m.description,

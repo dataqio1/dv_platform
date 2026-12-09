@@ -291,14 +291,18 @@ class MonitorRunner:
         phantom in-flight run. Recently-failed runs stay briefly so the bell can flash them."""
         ctx.require(Permission.READ)
         now = datetime.now(UTC)
-        run_cutoff = now - timedelta(minutes=30)   # drop markers older than this entirely
-        reap_cutoff = now - timedelta(minutes=10)   # a "running" marker older than this = crashed
-        fail_cutoff = now - timedelta(minutes=3)    # show a failure for a few minutes, then let it age out
+        # "Crashed" is judged by LAST PROGRESS (updated_at), not start time — a high-volume scan can
+        # legitimately run far longer than 10 min, and it keeps bumping its marker as each table
+        # lands. Only a marker with no progress for a long while is a dead run. (Using started_at
+        # here is what wrongly reaped long-but-alive runs, flipping Processing back to Needs
+        # attention mid-scan.)
+        stale_cutoff = now - timedelta(minutes=30)  # no progress in 30 min → treat as crashed
+        fail_cutoff = now - timedelta(minutes=3)    # show a failure for a few minutes, then age out
         with self.store.session(ctx) as s:
             stale = s.scalars(
                 select(MonitorRun).where(
                     MonitorRun.group_id == ctx.group_id, MonitorRun.status == "running",
-                    MonitorRun.table_ref.is_(None), MonitorRun.started_at < reap_cutoff,
+                    MonitorRun.table_ref.is_(None), MonitorRun.updated_at < stale_cutoff,
                 )
             ).all()
             for m in stale:
@@ -314,7 +318,7 @@ class MonitorRunner:
                     MonitorRun.group_id == ctx.group_id,
                     MonitorRun.table_ref.is_(None),
                     or_(
-                        and_(MonitorRun.status == "running", MonitorRun.started_at >= run_cutoff),
+                        MonitorRun.status == "running",  # any still-running (reaped ones are now "failed")
                         and_(MonitorRun.status == "failed", MonitorRun.finished_at >= fail_cutoff),
                     ),
                 )
