@@ -462,6 +462,8 @@ export default function TableObservability() {
   const [data, setData] = useState<TablePillars | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [histories, setHistories] = useState<Record<string, HistoryPoint[]>>({});
+  // DQ-rule pass-rate over time (the "all DQ rules" chart, distinct from the null-rate chart).
+  const [rulesHist, setRulesHist] = useState<HistoryPoint[] | null>(null);
   // "Daily load volume" — the SCD2 rows/day metric, charted alongside the total-volume pillar.
   const [dailyVol, setDailyVol] = useState<HistoryPoint[] | null>(null);
   // Freshness as "load time-of-day": each completed load plotted at its clock time (loaded at 05:15).
@@ -545,6 +547,9 @@ export default function TableObservability() {
         ).then((pairs) => setHistories(Object.fromEntries(pairs)));
       })
       .catch((e) => setErr(e.message));
+    setRulesHist(null);
+    api.tableRulesHistory(monitorId, tableRef, effectiveDays)
+      .then((r) => setRulesHist(r.data.points)).catch(() => setRulesHist([]));
     api.tableColumns(monitorId, tableRef).then((r) => {
       setColumns(r.data);
       // Pull every column's history in parallel → each table row gets a sparkline + 7-day delta.
@@ -1205,11 +1210,12 @@ export default function TableObservability() {
       </div>
 
       {/* Quality / Distribution — overall (always visible, independent of the focused pillar).
-          Null-rate % mirrors the score (score = 100·(1 − mean null rate)), broken out so the
-          distribution dimension is explicit next to the per-column charts below. */}
-      {(histories.quality ?? []).length > 0 && (() => {
+          Two distinct views: DQ-rule pass rate (all rules) on the left, and the null rate
+          (completeness) on the right. */}
+      {((histories.quality ?? []).length > 0 || (rulesHist ?? []).length > 0) && (() => {
         const score = histories.quality ?? [];
         const overallNull = score.map((p) => ({ ...p, value: Math.max(0, Math.round((100 - p.value) * 10) / 10) }));
+        const rules = rulesHist ?? [];
         return (
           <Card className="p-5">
             <h3 className="mb-3 inline-flex items-center gap-1.5 text-sm font-semibold text-navy">
@@ -1220,30 +1226,38 @@ export default function TableObservability() {
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
                   <span className="flex items-center gap-1.5">
-                    Quality score (100 = no NULLs)
-                    <InfoDot text="Overall completeness of the table: 100 × (1 − the average NULL rate across all columns). 100 means no empty cells; the score falls as more values go missing. It is a single roll-up number, not the pass/fail DQ rules. Dashed lines mark the warn (95) and critical (80) health cut-offs." />
-                    <DeltaArrow delta={windowDelta(score)} higherIsBad={false} />
+                    DQ rules — passing (%)
+                    <InfoDot text="Of the Data Quality rules that ran each day, the percentage that passed (latest result per rule per day). This is the pass/fail health of your DQ rules — not the NULL rate. 100% = every rule passed that day." />
+                    {rules.length > 0 && <DeltaArrow delta={windowDelta(rules)} higherIsBad={false} />}
                   </span>
-                  <button
-                    onClick={() => setEnlarged({ title: "Quality score — overall", points: score, color: PILLAR_COLOR.quality })}
-                    className="text-slate-400 hover:text-teal-700"
+                  {rules.length > 0 && (
+                    <button
+                      onClick={() => setEnlarged({ title: "DQ rules — passing (%)", points: rules, color: PILLAR_COLOR.quality })}
+                      className="text-slate-400 hover:text-teal-700"
+                    >
+                      ⤢ enlarge
+                    </button>
+                  )}
+                </div>
+                {rules.length > 0 ? (
+                  <div
+                    onClick={() => setEnlarged({ title: "DQ rules — passing (%)", points: rules, color: PILLAR_COLOR.quality })}
+                    className="cursor-zoom-in"
+                    title="Click to enlarge"
                   >
-                    ⤢ enlarge
-                  </button>
-                </div>
-                <div
-                  onClick={() => setEnlarged({ title: "Quality score — overall", points: score, color: PILLAR_COLOR.quality })}
-                  className="cursor-zoom-in"
-                  title="Click to enlarge"
-                >
-                  <TrendChart points={score} color={PILLAR_COLOR.quality} height={200} thresholds={QUALITY_THRESHOLDS} />
-                </div>
+                    <TrendChart points={rules} color={PILLAR_COLOR.quality} height={200} thresholds={[{ value: 100, label: "all passing", color: "#10b981" }]} />
+                  </div>
+                ) : (
+                  <div className="grid h-[200px] place-items-center text-center text-xs text-slate-400">
+                    No DQ-rule runs yet — results appear here as the monitor runs its rules.
+                  </div>
+                )}
               </div>
               <div>
                 <div className="mb-1 flex items-center justify-between text-xs font-medium text-slate-500">
                   <span className="flex items-center gap-1.5">
                     Null rate — overall (%)
-                    <InfoDot text="The percentage of all cells in the table that are empty (NULL), averaged across columns. It is the quality score flipped over: null % = 100 − score. Shown on its own so a rise in missing data is easy to read directly." />
+                    <InfoDot text="The percentage of all cells in the table that are empty (NULL), averaged across columns (= 100 − the quality score). Shown on its own so a rise in missing data is easy to read directly. This is about completeness, not the DQ rules on the left." />
                     <DeltaArrow delta={windowDelta(overallNull)} suffix="%" higherIsBad />
                   </span>
                   <button

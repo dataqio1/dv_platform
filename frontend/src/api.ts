@@ -371,6 +371,12 @@ export const api = {
       "GET",
       `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/columns/${seg(column)}/history`
     ),
+  // Per-day DQ-rule pass rate for the table (the "DQ rules — passing %" trend).
+  tableRulesHistory: (monitorId: string, tableRef: string, sinceDays?: number) =>
+    call<{ points: (HistoryPoint & { passed?: number; failed?: number; total?: number })[]; rule_count: number }>(
+      "GET",
+      `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/rules/history${sinceDays ? `?since_days=${sinceDays}` : ""}`,
+    ),
   profileTable: (monitorId: string, tableRef: string) =>
     call<Record<string, unknown>>("POST", `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}:profile`),
   suggestFreshness: (monitorId: string, tableRef: string) =>

@@ -413,3 +413,19 @@ def get_column_history(
             ctx, monitor_id, table_ref, column, limit
         )
     )
+
+
+@router.get("/monitors/{monitor_id}/tables/{table_ref}/rules/history")
+def get_rules_history(
+    monitor_id: str,
+    table_ref: str,
+    ctx: ContextDep,
+    container: ContainerDep,
+    since_days: int | None = None,
+) -> ApiResponse[dict]:
+    """Per-day DQ-rule pass rate for the table (the 'DQ rules — passing %' trend)."""
+    return ApiResponse.ok(
+        TableObservabilityService(container.metadata).get_rules_history(
+            ctx, monitor_id, table_ref, since_days
+        )
+    )

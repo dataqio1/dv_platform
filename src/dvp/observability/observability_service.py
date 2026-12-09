@@ -1571,6 +1571,50 @@ class TableObservabilityService:
                 "metrics": series,
             }
 
+    def get_rules_history(
+        self, ctx: TenantContext, monitor_id: str, table_ref: str, since_days: int | None = None
+    ) -> dict:
+        """Per-day DQ-rule health for the table: of the rule checks that ran each day, how many
+        passed. Feeds the 'DQ rules — passing %' trend (distinct from the null-rate chart). Uses the
+        latest result per (rule, day) so re-evaluating a rule the same day doesn't skew the ratio."""
+        ctx.require(Permission.READ)
+        with self.store.session(ctx) as s:
+            ProfilerService._load_monitor(s, ctx, monitor_id)
+            rule_ids = [
+                r.id for r in s.scalars(
+                    select(DQRule).where(
+                        DQRule.monitor_id == monitor_id,
+                        DQRule.group_id == ctx.group_id,
+                        DQRule.is_deleted == False,  # noqa: E712
+                        or_(DQRule.table_ref == table_ref, DQRule.table_ref.is_(None)),
+                    )
+                ).all()
+            ]
+            if not rule_ids:
+                return {"points": [], "rule_count": 0}
+            q = select(RuleResult.created_at, RuleResult.passed, RuleResult.dq_rule_id).where(
+                RuleResult.dq_rule_id.in_(rule_ids)
+            )
+            if since_days:
+                q = q.where(RuleResult.created_at >= utcnow() - timedelta(days=int(since_days)))
+            rows = s.execute(q.order_by(RuleResult.created_at.asc())).all()
+        # latest result per (day, rule) → then aggregate pass/total per day
+        per_day: dict[str, dict] = {}
+        for created_at, passed, rule_id in rows:
+            day = created_at.date().isoformat()
+            per_day.setdefault(day, {})[rule_id] = bool(passed)  # ascending → last wins
+        points = []
+        for day in sorted(per_day):
+            res = per_day[day]
+            total = len(res)
+            passed = sum(1 for ok in res.values() if ok)
+            points.append({
+                "ts": f"{day}T00:00:00+00:00",
+                "value": round(100 * passed / total, 1) if total else None,
+                "passed": passed, "failed": total - passed, "total": total,
+            })
+        return {"points": points, "rule_count": len(rule_ids)}
+
     # ----- internal -----
     def _assemble(self, s, ctx, monitor_id, table_ref):  # noqa: ANN001
         """Single-table pillar assembly: fetch the three inputs then build the cards. The
