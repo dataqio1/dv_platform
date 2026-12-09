@@ -289,13 +289,14 @@ def test_profile_names_a_missing_watermark(client):
     assert "Not configured" not in by["freshness"]["headline"]
 
 
-def test_orderdate_is_offered_as_the_load_time_until_someone_confirms_it(client):
-    assert P.suggest_watermark([{"name": "O_COMMENT"}, {"name": "O_ORDERDATE", "data_type": "DATE"}]) == {
-        "column": "O_ORDERDATE",
-        "type": "date",
-    }
+def test_business_date_is_not_auto_offered_as_the_load_time(client):
+    # A business/event date (O_ORDERDATE) must NOT be auto-picked for freshness: its MAX is when the
+    # last order happened, not when the table loaded, so a freshly-loaded table would read as stale.
+    assert P.suggest_watermark([{"name": "O_COMMENT"}, {"name": "O_ORDERDATE", "data_type": "DATE"}]) is None
     assert P.suggest_watermark([{"name": "AMOUNT"}, {"name": "ORDER_ID"}]) is None
+    # Real load-time columns ARE offered.
     assert P.suggest_watermark([{"name": "LOAD_TS", "data_type": "TIMESTAMP_NTZ"}])["type"] == "timestamp"
+    assert P.suggest_watermark([{"name": "LOADED_AT", "data_type": "TIMESTAMP"}])["column"] == "LOADED_AT"
 
     conn = client.post(
         f"{API}/connections",
@@ -324,11 +325,13 @@ def test_orderdate_is_offered_as_the_load_time_until_someone_confirms_it(client)
     assert scanned.status_code == 200
     cards = client.get(f"{API}/monitors/{mid}/tables/{ref}/pillars").json()["data"]
     by = {c["pillar"]: c for c in cards["pillars"]}
-    assert cards["suggested_watermark"] == {"column": "O_ORDERDATE", "type": "date"}
-    assert by["freshness"]["headline"] == "O_ORDERDATE looks like the load time"
+    # No business date is offered → freshness stays unconfigured (no false "stale") until the user
+    # picks a real load column. No incident is raised from a guessed business date.
+    assert cards["suggested_watermark"] is None
     assert by["freshness"]["status"] == "unknown"
     assert client.get(f"{API}/incidents?active_only=true").json()["data"] == []
 
+    # The user can still set it explicitly if O_ORDERDATE really is their load signal.
     client.post(
         f"{API}/monitors/{mid}:watermark",
         json={"watermark_column": "O_ORDERDATE", "watermark_type": "date"},

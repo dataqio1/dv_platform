@@ -113,17 +113,16 @@ export function volumeGapSentence(points: { ts: string }[]): string | null {
   return `need ${missing} more ${day} ${noun} before volume can alert`;
 }
 
+// LOAD-time column names only. Business/event dates (order_date, event_time) describe when the data
+// HAPPENED, not when the table loaded — picking them reports a freshly-loaded table as stale.
 const WATERMARK_NAMES = [
   "load_ts",
   "ingested_at",
   "loaded_at",
   "inserted_at",
-  "created_at",
   "updated_at",
   "modified_at",
-  "event_time",
-  "orderdate",
-  "order_date",
+  "created_at",
 ];
 
 export function suggestWatermark(columns: ColumnStat[] | null): { column: string; type: string } | null {
@@ -147,21 +146,22 @@ export function suggestWatermark(columns: ColumnStat[] | null): { column: string
     if (!best || rank < best.rank) best = { rank, column: raw, type };
   }
   if (best) return { column: best.column, type: best.type };
-  // Fallback: no standard-named column matched — pick any DATE/TIMESTAMP-typed column, preferring
-  // load/start-like names and avoiding end/expiry columns (covers non-standard names like
-  // SRC_EFF_START_TMSP). SCD2 freshness is auto-wired server-side; this helps everything else.
-  let typed: { score: number; column: string; type: string } | null = null;
+  // Fallback for non-standard names (e.g. SRC_EFF_START_TMSP): accept ONLY a date/timestamp column
+  // whose name clearly reads as a load/ingest/update time. A plain business date (order_date,
+  // event_date, …) is NOT guessed — reporting a false "stale" from a business date erodes trust;
+  // better to leave freshness unconfigured and let the user pick. SCD2 is auto-wired server-side.
+  let typed: { column: string; type: string } | null = null;
   for (const col of columns) {
     const dtype = (col.data_type || "").toUpperCase();
     if (!/DATE|TIME|TIMESTAMP/.test(dtype)) continue;
     const low = col.column.toLowerCase();
-    const isEnd = /end|_to\b|valid_to|expir/.test(low);
-    const isLoadish = /load|ingest|insert|updat|modif|creat|event|eff_start|effective|start|arriv|_ts$|_tmsp$/.test(low);
-    const score = isEnd ? 3 : isLoadish ? 0 : 1;
-    const type = dtype.includes("DATE") && !dtype.includes("TIME") ? "date" : "timestamp";
-    if (!typed || score < typed.score) typed = { score, column: col.column, type };
+    if (/end|_to\b|valid_to|expir/.test(low)) continue; // never an end/expiry column
+    const isLoadish = /load|ingest|insert|updat|modif|creat|eff_start|effective|arriv|sync|etl|_ts$|_tmsp$/.test(low);
+    if (!isLoadish) continue; // don't guess a business date
+    typed = { column: col.column, type: dtype.includes("DATE") && !dtype.includes("TIME") ? "date" : "timestamp" };
+    break;
   }
-  return typed ? { column: typed.column, type: typed.type } : null;
+  return typed;
 }
 
 export function qualityGapSentence(
