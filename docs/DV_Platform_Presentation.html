@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DV Platform — Proactive Data Observability &amp; Validation</title>
+<style>
+  :root{
+    --navy:#0f2a43; --ink:#13293d; --teal:#0ea5a4; --teal-d:#0b7f7e;
+    --slate:#5b6b7b; --mut:#8aa0b2; --line:#e4ebf1; --bg:#f4f8fb; --card:#ffffff;
+    --rose:#e11d48; --amber:#f59e0b; --emerald:#10b981; --violet:#7c3aed;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0b1622;color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;}
+  /* 16:9 stage */
+  .stage{position:fixed;inset:0;display:grid;place-items:center;}
+  .slide{
+    position:absolute;width:min(96vw,1280px);height:min(96vh,720px);
+    background:var(--bg);border-radius:18px;overflow:hidden;
+    box-shadow:0 30px 80px rgba(0,0,0,.5);padding:56px 64px;display:none;
+    animation:fade .35s ease;
+  }
+  .slide.on{display:block}
+  @keyframes fade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  h1{font-size:46px;line-height:1.08;margin:0 0 14px;color:var(--navy);letter-spacing:-.5px}
+  h2{font-size:34px;line-height:1.12;margin:0 0 8px;color:var(--navy);letter-spacing:-.4px}
+  h3{font-size:19px;margin:0 0 6px;color:var(--ink)}
+  p,li{font-size:19px;line-height:1.5;color:var(--slate)}
+  .kicker{display:inline-block;font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--teal-d);background:rgba(14,165,164,.1);padding:6px 12px;border-radius:999px;margin-bottom:18px}
+  .lead{font-size:22px;color:var(--ink)}
+  .muted{color:var(--mut)}
+  .grid{display:grid;gap:18px}
+  .g2{grid-template-columns:1fr 1fr}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;
+    box-shadow:0 1px 0 rgba(16,41,61,.03)}
+  .card h3{font-size:18px}
+  .card p{font-size:16px;margin:4px 0 0}
+  .num{font-weight:800;color:var(--navy);font-size:15px}
+  .pill{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:600;color:var(--ink);
+    background:#fff;border:1px solid var(--line);border-radius:999px;padding:7px 13px}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+  .ok{background:var(--emerald)} .warn{background:var(--amber)} .bad{background:var(--rose)} .info{background:var(--mut)}
+  .big{font-size:60px;font-weight:800;color:var(--navy);line-height:1}
+  .foot{position:absolute;left:64px;right:64px;bottom:22px;display:flex;justify-content:space-between;
+    align-items:center;font-size:13px;color:var(--mut);border-top:1px solid var(--line);padding-top:12px}
+  .brand{font-weight:800;color:var(--navy);letter-spacing:-.2px}
+  .brand .b2{color:var(--teal-d)}
+  ul.clean{list-style:none;padding:0;margin:0}
+  ul.clean li{position:relative;padding:9px 0 9px 30px;border-bottom:1px dashed var(--line);font-size:18px;color:var(--ink)}
+  ul.clean li:last-child{border-bottom:0}
+  ul.clean li::before{content:"";position:absolute;left:4px;top:16px;width:8px;height:8px;border-radius:50%;background:var(--teal)}
+  .q li::before{background:var(--amber)}
+  .tool{display:flex;gap:12px;align-items:flex-start}
+  .tool .ic{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;font-size:20px;flex:0 0 auto;
+    background:#eef5f9;border:1px solid var(--line)}
+  .arrow{color:var(--mut);font-size:26px;align-self:center}
+  .chip{display:inline-block;font-size:12px;font-weight:700;padding:3px 9px;border-radius:999px}
+  .c-soon{background:rgba(124,58,237,.12);color:var(--violet)}
+  .c-live{background:rgba(16,185,129,.14);color:#0b7a5a}
+  .flow{display:flex;gap:14px;align-items:stretch}
+  .flow .step{flex:1;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .center{display:grid;place-items:center;height:100%;text-align:center}
+  .spark{height:46px;display:flex;align-items:flex-end;gap:4px}
+  .spark i{width:8px;background:var(--teal);border-radius:2px;display:block}
+  /* nav */
+  .nav{position:fixed;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:8px;z-index:20}
+  .nav button{border:0;background:rgba(255,255,255,.14);color:#cfe3ee;border-radius:8px;padding:7px 12px;
+    font-size:13px;cursor:pointer}
+  .nav button:hover{background:rgba(255,255,255,.26)}
+  .counter{position:fixed;top:14px;right:18px;color:#9db4c6;font-size:13px;z-index:20}
+  /* print: each slide a page */
+  @media print{
+    html,body{background:#fff}
+    .stage{position:static;display:block}
+    .nav,.counter{display:none}
+    .slide{position:relative;display:block!important;width:100%;height:auto;min-height:92vh;
+      box-shadow:none;border-radius:0;page-break-after:always;border-bottom:1px solid #eee}
+  }
+</style>
+</head>
+<body>
+<div class="counter" id="counter"></div>
+<div class="stage" id="stage">
+
+  <!-- 1. COVER -->
+  <section class="slide on">
+    <div class="center">
+      <div>
+        <div class="kicker">Data Observability &amp; Validation</div>
+        <h1 style="font-size:58px">Know the moment<br/>something isn't right.</h1>
+        <p class="lead" style="max-width:720px;margin:14px auto 0">
+          One platform to answer “did it refresh, did it load, did a job fail, is the data good?” —
+          proactively, with the evidence to debug it in minutes.
+        </p>
+        <div style="margin-top:26px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <span class="pill"><span class="dot ok"></span> Freshness</span>
+          <span class="pill"><span class="dot ok"></span> Volume</span>
+          <span class="pill"><span class="dot ok"></span> Schema</span>
+          <span class="pill"><span class="dot ok"></span> Quality &amp; DQ rules</span>
+          <span class="pill"><span class="dot info"></span> Cross-engine Compare</span>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>Proactive data health, in one place</span></div>
+  </section>
+
+  <!-- 2. THE WEEKLY QUESTIONS -->
+  <section class="slide">
+    <div class="kicker">The problem</div>
+    <h2>Every week, the same four questions</h2>
+    <p class="muted">And no single place answers them.</p>
+    <div class="grid g2" style="margin-top:22px">
+      <div class="card"><h3>📊 Did the Tableau dashboard refresh?</h3><p>Stakeholders are looking at it right now.</p></div>
+      <div class="card"><h3>🔄 Did the data refresh happen?</h3><p>Did the load actually land — on time?</p></div>
+      <div class="card"><h3>⚙️ Did any job fail?</h3><p>And which one — out of hundreds?</p></div>
+      <div class="card"><h3>🧪 Was there any bad data?</h3><p>Nulls, dupes, out-of-range, broken keys.</p></div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>2</span></div>
+  </section>
+
+  <!-- 3. THE TOOL SPRAWL -->
+  <section class="slide">
+    <div class="kicker">Today's reality</div>
+    <h2>Four tools. No single answer.</h2>
+    <p class="muted">To answer one question, we jump between four consoles — and still piece it together manually.</p>
+    <div class="grid g4" style="margin-top:24px">
+      <div class="card">
+        <div class="tool"><div class="ic">⚙️</div><div><h3>Autosys</h3><p>Did the job pass? <b>Hard to find the right job name</b> among thousands.</p></div></div>
+      </div>
+      <div class="card">
+        <div class="tool"><div class="ic">📊</div><div><h3>Tableau</h3><p>Find the right dashboard, check if its extract actually refreshed.</p></div></div>
+      </div>
+      <div class="card">
+        <div class="tool"><div class="ic">❄️</div><div><h3>Snowflake</h3><p>Query the table — did it load, and is the data good?</p></div></div>
+      </div>
+      <div class="card">
+        <div class="tool"><div class="ic">🅾️</div><div><h3>Oracle</h3><p>And again on the Oracle side — did the source/warehouse table load correctly?</p></div></div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:22px;border-color:#f3d6a6;background:#fff9ef">
+      <p style="margin:0;color:var(--ink)"><b>The cost:</b> slow, reactive (we find out when a stakeholder complains), and the knowledge lives in people's heads.</p>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>3</span></div>
+  </section>
+
+  <!-- 4. WHAT WE NEED -->
+  <section class="slide">
+    <div class="kicker">What we actually need</div>
+    <h2>Proactive, not reactive. And easy to debug.</h2>
+    <div class="grid g2" style="margin-top:24px">
+      <div class="card">
+        <h3>🔔 Tell us first — before the business does</h3>
+        <p>Surface what's late, missing, failed, or wrong — automatically, the moment it happens.</p>
+      </div>
+      <div class="card">
+        <h3>🔎 Make it one-click to isolate</h3>
+        <p>From “something's wrong” to the exact table, column, row, and failing rule — without hunting across tools.</p>
+      </div>
+    </div>
+    <div style="margin-top:26px;text-align:center">
+      <p class="lead" style="margin:0">The DV Platform is a <b style="color:var(--navy)">comprehensive solution</b> for exactly this.</p>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>4</span></div>
+  </section>
+
+  <!-- 5. THE SOLUTION OVERVIEW -->
+  <section class="slide">
+    <div class="kicker">The solution</div>
+    <h2>One platform, two engines</h2>
+    <div class="grid g2" style="margin-top:20px">
+      <div class="card">
+        <span class="chip c-live">LIVE</span>
+        <h3 style="margin-top:10px">Data Observability</h3>
+        <p>Continuously watches every table across four pillars and raises deduped, evidence-backed incidents.</p>
+        <ul class="clean" style="margin-top:8px">
+          <li>Freshness — did it load, on time?</li>
+          <li>Volume — right number of rows?</li>
+          <li>Schema — did the structure change?</li>
+          <li>Quality &amp; DQ rules — is the data good?</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="chip c-live">LIVE</span>
+        <h3 style="margin-top:10px">Cross-engine Data Compare</h3>
+        <p>Reconcile data across Snowflake, Oracle, and files — pushed down to the source, with auto key &amp; column mapping.</p>
+        <ul class="clean" style="margin-top:8px">
+          <li>Row counts, schema, full value compare</li>
+          <li>Filters applied across many tables at once</li>
+          <li>Cheap vs. hand-written reconciliation SQL</li>
+          <li>Exact differing rows &amp; columns, surfaced</li>
+        </ul>
+      </div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>5</span></div>
+  </section>
+
+  <!-- 6. OBSERVABILITY PILLARS -->
+  <section class="slide">
+    <div class="kicker">Data Observability</div>
+    <h2>Add a monitor in minutes — the pillars light up</h2>
+    <p class="muted">Point it at N tables; the first run profiles them and auto-generates load-aware rules. No hand-wiring.</p>
+    <div class="grid g4" style="margin-top:22px">
+      <div class="card"><div class="pill"><span class="dot ok"></span> Freshness</div><p>“Last load 05:11 — loads every ~24h.”</p></div>
+      <div class="card"><div class="pill"><span class="dot ok"></span> Volume</div><p>Row count vs. the expected band.</p></div>
+      <div class="card"><div class="pill"><span class="dot ok"></span> Schema</div><p>Columns, types, drift detection.</p></div>
+      <div class="card"><div class="pill"><span class="dot warn"></span> Quality / DQ</div><p>Score + per-column null / distinct.</p></div>
+    </div>
+    <div class="grid g2" style="margin-top:18px">
+      <div class="card"><h3>✨ Rules, generated for you</h3><p>From the detected load pattern (e.g. “row count never decreases”, “within ±X% of recent average”) and from a data sample — you accept, tweak, done.</p></div>
+      <div class="card"><h3>📈 Everything trends</h3><p>Freshness, volume, quality, and <b>each DQ rule's pass/fail</b> are charted over time — a failure that later recovers is obvious at a glance.</p></div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>6</span></div>
+  </section>
+
+  <!-- 7. FRESHNESS DEEP DIVE -->
+  <section class="slide">
+    <div class="kicker">Freshness, done right</div>
+    <h2>“Did it load — on time?” answered automatically</h2>
+    <div class="grid g2" style="margin-top:18px">
+      <div class="card">
+        <h3>Load time-of-day, not just “a timestamp”</h3>
+        <p>Each load is plotted at its clock time. A pipeline that lands ~05:15 shows a flat line; a late run <b style="color:var(--rose)">spikes</b>. Hover any point for the batch id, start/end, and run duration.</p>
+        <div class="spark" style="margin-top:14px">
+          <i style="height:30%"></i><i style="height:32%"></i><i style="height:28%"></i><i style="height:31%"></i>
+          <i style="height:70%;background:#e11d48"></i><i style="height:30%"></i><i style="height:29%"></i>
+          <i style="height:90%;background:#e11d48"></i><i style="height:31%"></i><i style="height:30%"></i>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Schedules itself from history</h3>
+        <ul class="clean">
+          <li>Detects the cadence &amp; typical load time</li>
+          <li>Suggests a schedule that checks right after it lands</li>
+          <li>If it's late → keeps polling &amp; marks <b>“awaiting”</b></li>
+          <li>Past the deadline → raises an <b>overdue incident</b></li>
+        </ul>
+        <p class="muted" style="margin-top:8px">Works even when the load time lives in a separate control table (keyed by batch id) — defined once in the ETL-tool template.</p>
+      </div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>7</span></div>
+  </section>
+
+  <!-- 8. DEBUG & ISOLATE -->
+  <section class="slide">
+    <div class="kicker">From alert to root cause</div>
+    <h2>Easy to debug. Easy to isolate.</h2>
+    <div class="flow" style="margin-top:24px">
+      <div class="step"><div class="num">01</div><h3 style="margin-top:6px">Incident</h3><p class="muted" style="font-size:15px">“Quality on ORDERS — EMAIL null rate 5% → 42%.”</p></div>
+      <div class="arrow">→</div>
+      <div class="step"><div class="num">02</div><h3 style="margin-top:6px">Isolate</h3><p class="muted" style="font-size:15px">Drill to the column; see the day it started drifting.</p></div>
+      <div class="arrow">→</div>
+      <div class="step"><div class="num">03</div><h3 style="margin-top:6px">Evidence</h3><p class="muted" style="font-size:15px">Sample of the exact failing rows + the SQL to reproduce.</p></div>
+      <div class="arrow">→</div>
+      <div class="step"><div class="num">04</div><h3 style="margin-top:6px">Act</h3><p class="muted" style="font-size:15px">Acknowledge, fix, and watch the trend recover.</p></div>
+    </div>
+    <div class="card" style="margin-top:22px">
+      <p style="margin:0">Deduped, auto-resolving incidents + a per-table activity timeline mean <b>no alert storms</b> — and the story of what happened, in one view.</p>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>8</span></div>
+  </section>
+
+  <!-- 9. COMPARE -->
+  <section class="slide">
+    <div class="kicker">Cross-engine Compare</div>
+    <h2>Reconcile Snowflake ⇄ Oracle ⇄ files — the cheap way</h2>
+    <div class="grid g2" style="margin-top:18px">
+      <div class="card">
+        <h3>🤖 Auto column mapping &amp; key detection</h3>
+        <p>Point at source &amp; target; it maps columns and finds the keys for you — no hand-written join logic. Apply a filter once and it runs across all the tables in the batch.</p>
+      </div>
+      <div class="card">
+        <h3>💸 A fraction of the compute</h3>
+        <p>Hashed, pushed-down comparison instead of pulling everything and writing reconciliation queries by hand — far less Snowflake compute than a developer brute-forcing it with SQL.</p>
+      </div>
+    </div>
+    <div class="grid g3" style="margin-top:18px">
+      <div class="card"><div class="big">10+</div><p>tables compared in one batch, with shared filters.</p></div>
+      <div class="card"><div class="big">x/y</div><p>per-column difference counts — know exactly where to look.</p></div>
+      <div class="card"><div class="big">0</div><p>hand-written mapping / join SQL to maintain.</p></div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>9</span></div>
+  </section>
+
+  <!-- 10. INTEGRATIONS: AUTOSYS LIVE, TABLEAU NEXT -->
+  <section class="slide">
+    <div class="kicker">Closing the loop</div>
+    <h2>Autosys connected — Tableau next</h2>
+    <p class="muted">One timeline from the job that ran, to the table it loaded, to the dashboard that serves it.</p>
+    <div class="grid" style="grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;margin-top:28px">
+      <div class="card" style="border-color:#bfe8e7;background:#f0fbfb"><div class="tool"><div class="ic">⚙️</div><div><h3>Autosys <span class="chip c-live">LIVE</span></h3><p>Job status, pulled in automatically — no hunting for the name.</p></div></div></div>
+      <div class="arrow">→</div>
+      <div class="card" style="border-color:#bfe8e7;background:#f0fbfb"><div class="tool"><div class="ic">🛡️</div><div><h3>DV Platform <span class="chip c-live">LIVE</span></h3><p>Table loaded? Data good? On time?</p></div></div></div>
+      <div class="arrow">→</div>
+      <div class="card"><div class="tool"><div class="ic">📊</div><div><h3>Tableau <span class="chip c-soon">SOON</span></h3><p>Extract refreshed? Downstream of this table?</p></div></div></div>
+    </div>
+    <div class="card" style="margin-top:24px">
+      <p style="margin:0"><b>The payoff:</b> when a dashboard looks stale, trace it in one click — job → load → quality → extract — instead of four consoles and a guess.</p>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>10</span></div>
+  </section>
+
+  <!-- 11. DEMO FLOW -->
+  <section class="slide">
+    <div class="kicker">Live demo</div>
+    <h2>What we'll show</h2>
+    <div class="grid g2" style="margin-top:20px">
+      <div class="card">
+        <div class="num">PART 1</div>
+        <h3 style="margin-top:6px">Data Observability</h3>
+        <ul class="clean">
+          <li>Load N tables &amp; create a monitor — in a couple of clicks</li>
+          <li>Freshness: last load, load-time-of-day, cadence, schedule</li>
+          <li>Auto-generated DQ rules — how many, and their trends</li>
+          <li>Volume · Schema · Quality pillars, all with history</li>
+          <li>Trigger an incident &amp; isolate it to the row</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="num">PART 2</div>
+        <h3 style="margin-top:6px">Cross-engine Compare</h3>
+        <ul class="clean">
+          <li>Compare Snowflake ⇄ Oracle (and a file)</li>
+          <li>Add tables, then apply a filter across all of them</li>
+          <li><b>Auto column mapping</b> &amp; key detection in action</li>
+          <li>Per-column differences — straight to the mismatch</li>
+          <li>The compute-cost story vs. doing it by hand in Snowflake</li>
+        </ul>
+      </div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>11</span></div>
+  </section>
+
+  <!-- 12. CLOSE -->
+  <section class="slide">
+    <div class="center">
+      <div style="max-width:800px">
+        <div class="kicker">Why it matters</div>
+        <h1 style="font-size:50px">Stop checking four tools.<br/>Start trusting one.</h1>
+        <div class="grid g3" style="margin-top:28px">
+          <div class="card"><h3>Proactive</h3><p>Know before the business does.</p></div>
+          <div class="card"><h3>One pane</h3><p>Freshness, volume, schema, quality — and compare.</p></div>
+          <div class="card"><h3>Debuggable</h3><p>Row-level evidence, not guesswork.</p></div>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span class="brand">DV&nbsp;<span class="b2">Platform</span></span><span>Thank you</span></div>
+  </section>
+
+</div>
+
+<div class="nav">
+  <button onclick="go(-1)">◀ Prev</button>
+  <button onclick="toggleOverview()">Overview</button>
+  <button onclick="window.print()">Export PDF</button>
+  <button onclick="go(1)">Next ▶</button>
+</div>
+
+<script>
+  const slides=[...document.querySelectorAll('.slide')];
+  let i=0;
+  function show(n){i=Math.max(0,Math.min(slides.length-1,n));
+    slides.forEach((s,k)=>s.classList.toggle('on',k===i));
+    document.getElementById('counter').textContent=(i+1)+' / '+slides.length;}
+  function go(d){show(i+d)}
+  function toggleOverview(){document.body.classList.toggle('ov')}
+  document.addEventListener('keydown',e=>{
+    if(e.key==='ArrowRight'||e.key===' '||e.key==='PageDown')go(1);
+    else if(e.key==='ArrowLeft'||e.key==='PageUp')go(-1);
+    else if(e.key==='Home')show(0); else if(e.key==='End')show(slides.length-1);
+  });
+  document.getElementById('stage').addEventListener('click',e=>{ if(e.target.closest('button'))return; go(1)});
+  show(0);
+</script>
+</body>
+</html>

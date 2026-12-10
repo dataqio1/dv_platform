@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inject a clean, 30-day BRONZE history with DISTINCT, staggered anomalies per table so
+"""Inject a clean, 30-day bronze-layer history with DISTINCT, staggered anomalies per table so
 every observability pillar shows an obvious spike in the UI. Credential-free: it only POSTs
 the profiler's snapshot write-path (no Snowflake access needed).
 
@@ -26,8 +26,9 @@ import random
 import urllib.request
 
 API = os.environ.get("DVP_API", "http://127.0.0.1:8000") + "/api/v1"
-MID = os.environ.get("BRONZE_MONITOR_ID", "00000000-0000-0000-0000-000000000000")
-DB, SCHEMA = "ANALYTICS", "BRONZE"
+MID = os.environ.get("BRONZE_MONITOR_ID", "")  # export BRONZE_MONITOR_ID=<monitor id>
+DB = os.environ.get("DVP_SEED_DB", "ANALYTICS")
+SCHEMA = os.environ.get("DVP_SEED_SCHEMA", "BRONZE")
 DAYS = 30
 random.seed(7)
 TODAY = dt.date.today()
@@ -156,7 +157,7 @@ def main() -> None:
         gap = DAYS - posted
         note = f" (stale: last load {gap}d ago)" if gap >= 2 else ""
         print(f"  {table:<20} {posted} days{note}")
-    print("\nDone. Open the BRONZE Medallion Monitor to see the spikes.")
+    print(f"\nDone. Open the {SCHEMA} monitor to see the spikes.")
 
 
 if __name__ == "__main__":

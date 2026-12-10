@@ -339,17 +339,17 @@ def overall_score(cards: list[dict]) -> int:
 
 
 # Load-time names, best first. A warehouse prefix such as O_ is stripped once.
+# LOAD-time column names only. Business/event dates (order_date, event_time, …) describe WHEN THE
+# DATA HAPPENED, not when the table was loaded — using them for freshness reports a table as stale
+# even though it was just refreshed. So they are deliberately excluded.
 _WATERMARK_NAMES = (
     "load_ts",
     "ingested_at",
     "loaded_at",
     "inserted_at",
-    "created_at",
     "updated_at",
     "modified_at",
-    "event_time",
-    "orderdate",
-    "order_date",
+    "created_at",
 )
 
 

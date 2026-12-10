@@ -7,6 +7,7 @@ from fastapi import APIRouter, Query, Response, status
 from dvp.api.deps import ContainerDep, ContextDep
 from dvp.api.schemas import (
     CompareBatchCreate,
+    CompareBatchMatch,
     CompareCreate,
     CompareUpdate,
     DetectKeysRequest,
@@ -161,6 +162,25 @@ def run_batch(
             options=body.options,
             variables=body.variables,
             project_id=body.project_id,
+        )
+    )
+
+
+@router.post("/batch:match-tables")
+def match_batch_tables(
+    body: CompareBatchMatch, ctx: ContextDep, container: ContainerDep
+) -> ApiResponse[dict]:
+    """Propose source→target table pairs across two schemas by name (fuzzy + explicit overrides),
+    for building a batch over an asymmetric set — e.g. a 1000-table Oracle source vs the ~100
+    tables actually copied to Snowflake: pair only the overlap, list the rest as unmatched. The
+    UI submits the chosen pairs to /compares/batch as `table_pairs`."""
+    return ApiResponse.ok(
+        _svc(container).match_tables(
+            ctx,
+            source=body.source,
+            target=body.target,
+            overrides=body.overrides,
+            min_confidence=body.min_confidence,
         )
     )
 

@@ -30,7 +30,15 @@ from dvp.core.tenancy import Permission, TenantContext
 from dvp.db.models import DetectionRun, Monitor
 from dvp.db.session import MetadataStore
 from dvp.observability.watermark import ColumnInfo, detect_watermark
-from dvp.services.table_metadata import classify_pattern, resolve_conventions
+from dvp.services.table_metadata import (
+    build_scd2_probe_sql,
+    classify_pattern,
+    resolve_conventions,
+    scd2_probe_verdict,
+)
+
+# Classifier pattern -> UI load type (defined at module scope so the data probe can reuse it when it
+# overrides a schema verdict; the dict below is the single source of truth).
 
 # The six classifier patterns map onto the five UI load types (Figma screen 12).
 #   scd2            -> scd2        (versioned history: effective_from + current flag)
@@ -98,7 +106,9 @@ class LoadTypeDetectorService:
         forced; §3.4–3.5)."""
         ctx.require(Permission.READ)
         connection_id, scope, conventions = self._monitor_scope(ctx, monitor_id)
-        schemas, warnings = self._load_schemas(ctx, connection_id, scope)
+        schemas, warnings, connector, database, schema_name = self._load_schemas(
+            ctx, connection_id, scope
+        )
 
         # Watermark role is derived once across all tables (monitor-level, like the UI).
         wm_suggestions = detect_watermark(schemas)
@@ -107,6 +117,8 @@ class LoadTypeDetectorService:
         results: list[dict] = []
         for table, cols in schemas.items():
             results.append(_classify_table(table, cols, watermark, conventions))
+        # Data probe: correct any SCD2 verdict that the DATA shows is really truncate-&-load.
+        self._probe_scd2_batch(connector, database, schema_name, results, warnings)
 
         out = {
             "monitor_id": monitor_id,
@@ -181,14 +193,19 @@ class LoadTypeDetectorService:
                 connection_id = run.connection_id
                 scope = dict(run.scope or {})
             conventions = self._conventions_for(ctx, connection_id, monitor_id)
-            schemas, warnings = self._load_schemas(ctx, connection_id, scope)
+            schemas, warnings, connector, database, schema_name = self._load_schemas(
+                ctx, connection_id, scope
+            )
             wm = detect_watermark(schemas)
             watermark = wm[0].as_dict() if wm else None
             tables = list(schemas.keys())
             total = len(tables)
             results: list[dict] = []
             for i, table in enumerate(tables, start=1):
-                results.append(_classify_table(table, schemas[table], watermark, conventions))
+                r = _classify_table(table, schemas[table], watermark, conventions)
+                # Data probe before we commit this table, so a corrected SCD2 verdict streams out too.
+                self._probe_scd2(connector, database, schema_name, r, warnings)
+                results.append(r)
                 with self.store.session(ctx) as s:  # commit per table → pollers see partial results
                     run = s.get(DetectionRun, run_id)
                     if run is None:
@@ -256,9 +273,9 @@ class LoadTypeDetectorService:
             conventions = [*conventions, {"id": None, "name": "(inline)", "roles": inline_roles}]
         return conventions
 
-    def _load_schemas(
-        self, ctx: TenantContext, connection_id: str, scope: dict
-    ) -> tuple[dict[str, list[ColumnInfo]], list[dict]]:
+    def _build_connector(self, ctx: TenantContext, connection_id: str):  # noqa: ANN201
+        """Build the live connector for a connection. Returns (connector, coordinates) so callers
+        can both read schema AND run the SCD2 data probe over the same connector/connection."""
         from dvp.connectors.registry import build_connector
         from dvp.db.models import Connection
 
@@ -274,7 +291,12 @@ class LoadTypeDetectorService:
             secret_ref = conn.secret_ref
 
         secret = self.secrets.get(ctx, secret_ref) if (secret_ref and self.secrets) else None
-        connector = build_connector(source_type, coordinates, auth_method, secret)
+        return build_connector(source_type, coordinates, auth_method, secret), coordinates
+
+    def _load_schemas(
+        self, ctx: TenantContext, connection_id: str, scope: dict
+    ) -> tuple[dict[str, list[ColumnInfo]], list[dict], object, str, str]:
+        connector, coordinates = self._build_connector(ctx, connection_id)
 
         database = scope.get("database") or coordinates.get("database") or ""
         schema_name = scope.get("schema") or coordinates.get("schema") or ""
@@ -329,7 +351,65 @@ class LoadTypeDetectorService:
                         "details": {"table": table},
                     }
                 )
-        return schemas, warnings
+        return schemas, warnings, connector, database, schema_name
+
+    def _probe_scd2(
+        self, connector, database: str, schema: str, result: dict, warnings: list[dict]  # noqa: ANN001
+    ) -> None:
+        """Confirm ONE schema-level `scd2` verdict against the DATA, overriding it in place when the
+        table is actually truncate-&-load (same SCD2 columns, but every row stamped with one
+        effective-from value and nothing superseded). No-op for non-scd2 verdicts. One cheap
+        aggregate; a probe failure keeps the schema verdict and is surfaced, never swallowed."""
+        if result.get("load_type") != "scd2":
+            return
+        sm = result.get("suggested_metadata") or {}
+        table = result["table_ref"]
+        tref = TableRef(database=database, schema=schema, table=table)
+        table_sql = connector.sql_ref(tref) if hasattr(connector, "sql_ref") else tref.fqn()
+        sql = build_scd2_probe_sql(table_sql, sm)
+        if not sql:
+            return
+        try:
+            res = connector.execute(sql)
+        except Exception as exc:  # noqa: BLE001 - keep schema verdict, surface the failure (rule #3)
+            warnings.append({
+                "code": "scd2_probe_failed",
+                "message": f"could not data-probe SCD2 table '{table}', kept schema verdict: {exc}",
+                "details": {"table": table},
+            })
+            return
+        vals = list(res.rows[0]) if res.rows else []
+        rows = int(vals[0]) if len(vals) > 0 and vals[0] is not None else 0
+        distinct_from = int(vals[1]) if len(vals) > 1 and vals[1] is not None else 0
+        superseded = int(vals[2]) if len(vals) > 2 and vals[2] is not None else None
+
+        pattern, why = scd2_probe_verdict(rows, distinct_from, superseded)
+        result["data_probe"] = {
+            "effective_from_column": sm.get("effective_from_column"),
+            "rows": rows, "distinct_effective_from": distinct_from,
+            "superseded_rows": superseded, "load_pattern": pattern, "reason": why,
+        }
+        if pattern == "scd2":
+            return  # data confirms the schema verdict
+        # Data contradicts the columns → correct the verdict. Keep SCD2 as the top alternative since
+        # the columns are SCD2-shaped and the user may know better (advisory, never forced).
+        load_type = _PATTERN_TO_LOAD_TYPE.get(pattern, "full_reload")
+        result["load_type"] = load_type
+        result["load_pattern"] = pattern
+        result["confidence"] = 0.8
+        result["reason"] = f"carries SCD2 columns but the data shows a single load — {why}"
+        alts = [a for a in (result.get("alternatives") or [])
+                if a.get("load_type") not in ("scd2", load_type)]
+        result["alternatives"] = [{
+            "load_type": "scd2",
+            "reason": "has SCD2-shaped columns, but the data currently looks like one load",
+        }, *alts]
+
+    def _probe_scd2_batch(
+        self, connector, database: str, schema: str, results: list[dict], warnings: list[dict]  # noqa: ANN001
+    ) -> None:
+        for r in results:
+            self._probe_scd2(connector, database, schema, r, warnings)
 
 
 def _run_dict(r: DetectionRun) -> dict:

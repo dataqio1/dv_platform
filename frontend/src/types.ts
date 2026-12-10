@@ -142,6 +142,17 @@ export interface MetadataConvention {
   name: string;
   roles: Record<string, string>;
   scd2?: Record<string, unknown> | null;
+  // Control-table freshness declared by the tool. `batch_control` carries the full SQL + columns in
+  // the YAML (keyed by batch id); the older begin/end-only form has the SQL entered per monitor.
+  freshness?: {
+    source?: string | null;
+    sql?: string | null;
+    batch_id_column?: string | null;
+    begin_column?: string | null;
+    end_column?: string | null;
+    status_column?: string | null;
+    success_value?: string | null;
+  } | null;
   system: boolean;
 }
 
@@ -170,6 +181,8 @@ export interface AuditEntry {
   user_id: string | null;
   actor: string | null;
   actor_email: string | null;
+  group_id?: string | null;
+  team?: string | null; // populated in org-wide (super-admin) audit
 }
 
 export interface Member {
@@ -261,6 +274,39 @@ export interface IntegrationSpecs {
   providers: IntegrationProviderSpec[];
   events: string[];
   severities: string[];
+  dimensions?: string[];
+}
+
+export interface AutosysBoxNode {
+  name: string;
+  relation: "root" | "ancestor" | "descendant";
+  depth: number;
+  depends_on: string[];
+  day: { status: string; raw_status: string | null; start: string | null; end: string | null; exit_code: number | null; duration_seconds: number | null } | null;
+}
+export interface AutosysGraph {
+  root: string;
+  day: string;
+  depth: number;
+  truncated: boolean;
+  nodes: AutosysBoxNode[];
+  edges: { from: string; to: string }[];
+}
+
+/** A tenant (team) the signed-in user may act within — one per /me/groups entry. */
+export interface TeamInfo {
+  user_id: string;
+  org_id: string;
+  group_id: string;
+  name: string;
+  role: string;
+}
+
+export interface QuietHours {
+  start: string; // "HH:MM"
+  end: string;   // "HH:MM"
+  tz?: string;
+  days?: number[]; // weekday ints, Mon=0
 }
 
 export interface NotificationRoute {
@@ -269,6 +315,9 @@ export interface NotificationRoute {
   min_severity: string;
   integration_id: string;
   enabled: boolean;
+  monitor_id?: string | null;
+  dimensions?: string[];
+  quiet_hours?: QuietHours | Record<string, never>;
 }
 
 // ---- Historical-baseline metrics ----
@@ -359,7 +408,10 @@ export interface Monitor {
   schedule_label?: string;
   next_run?: string | null;
   last_run_at?: string | null;
+  running?: boolean; // an in-flight scan right now → show "Processing"
   created_at?: string | null;
+  created_by?: string | null;
+  created_by_name?: string | null;
   status: string;
   watermark_column: string | null;
   watermark_type: string | null;
@@ -372,7 +424,7 @@ export interface Monitor {
   metadata_convention_ids?: string[] | null;
 }
 
-export type FreshnessSource = "auto" | "watermark" | "file_arrival";
+export type FreshnessSource = "auto" | "watermark" | "file_arrival" | "autosys";
 
 export interface AlertPolicy {
   freshness: {
@@ -380,6 +432,10 @@ export interface AlertPolicy {
     cadence_hours: number;
     warn_after_hours: number;
     severe_after_hours: number;
+    box?: string; // Autosys box (ETL pipeline) that loads this table
+    tasks?: string[]; // specific task (child job) names within the box to watch
+    job?: string; // back-compat single box/job name/glob; blank = each table's own name
+    job_source_id?: string; // the team's Autosys job source (configured once in Integrations)
   };
   quality: { warn_below: number; severe_below: number };
   volume: { warn_pct: number | null; severe_pct: number | null };
@@ -495,6 +551,9 @@ export interface TablePillars {
   queries?: string[];
   watermark_column: string | null;
   suggested_watermark?: { column: string; type: string } | null;
+  // Where freshness is resolved from: explicit | auto_scd2 | warehouse | file_arrival | none.
+  freshness_source_kind?: string;
+  freshness_column?: string | null;
   load_type?: string;
   load_pattern?: string;
   load_pattern_source?: string;
@@ -532,6 +591,9 @@ export interface HistoryPoint {
   anomaly?: boolean;
   direction?: string;
   score?: number;
+  // Freshness "load time-of-day" troubleshooting fields (shown in the tooltip).
+  batchId?: string | number | null;
+  durationSec?: number | null;
 }
 
 export interface ColumnStat {
@@ -671,6 +733,25 @@ export interface CompareBatch {
   jobs?: CompareJob[];
 }
 
+export interface TableMatchPair {
+  source_table: string;
+  target_table: string;
+  method: string;
+  confidence: number;
+}
+
+// Result of pairing two schemas' tables by name for a batch compare over an asymmetric set.
+export interface TableMatchResult {
+  pairs: TableMatchPair[];
+  source_only: string[];
+  target_only: string[];
+  source_count: number;
+  target_count: number;
+  matched: number;
+  max_batch: number;
+  warnings: { code: string; message: string; details?: unknown }[];
+}
+
 export interface CompareJob {
   id: string;
   name: string | null;
@@ -759,6 +840,7 @@ export interface Incident {
   resolved_at: string | null;
   resolution?: string | null;
   resolved_by?: string | null;
+  resolved_by_name?: string | null;
   silenced?: boolean;
   silenced_until?: string | null;
   silenced_by?: string | null;

@@ -108,6 +108,19 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001
             log.warning("scheduler_compares_failed", error=str(exc))
 
+        # Poll BI sources (Tableau) so a failed dashboard refresh opens an incident even without a
+        # monitor run — routed to the team like any other incident.
+        try:
+            from dvp.services.integrations import IntegrationService
+
+            bi = IntegrationService(
+                self.container.metadata, self.container.secrets, self.container.settings
+            ).check_bi_refreshes(self.ctx)
+            if bi.get("opened") or bi.get("resolved"):
+                log.info("scheduler_bi_refresh", **bi)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("scheduler_bi_refresh_failed", error=str(exc))
+
         # Refresh any Find Column indexes whose daily schedule has come due (at most once a day,
         # enforced by how next_run_at is advanced).
         try:

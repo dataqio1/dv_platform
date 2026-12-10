@@ -1,18 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
-import type { AlertPolicy, AuditEntry, ColumnStat, Health, HistoryPoint, Incident, Monitor, TableSummary } from "../types";
-import { DEFAULT_ALERT_POLICY } from "../types";
+import type { AuditEntry, ColumnStat, Health, HistoryPoint, Incident, Monitor, TableSummary } from "../types";
 import { Button, Card, EmptyState, Field, HealthBadge, honestyBadge, Spinner, TextInput } from "../components/ui";
 import { Tabs } from "../components/vex";
 import { appTz } from "../tz";
 import { TrendChart } from "../components/TrendChart";
-import { AlertPolicyFields } from "../components/AlertPolicyFields";
 import { Combobox } from "../components/Combobox";
 import { RulesPanel } from "../components/RulesPanel";
 import { SuggestedRules } from "../components/SuggestedRules";
 import { MetricsPanel } from "../components/MetricsPanel";
-import { SchedulePicker } from "../components/SchedulePicker";
 import { SortTh, useSort, type SortValue } from "../components/sortable";
 
 // Worst-first health rank so sorting a status column groups problems at the top (asc).
@@ -61,6 +58,7 @@ function MonitorHealthCard({ tables }: { tables: TableSummary[] }) {
   const total = rows.reduce((a, r) => a + r.total, 0);
   const pass = rows.reduce((a, r) => a + r.pass, 0);
   const pct = total ? Math.round((pass / total) * 100) : 0;
+  const totalScans = tables.reduce((a, t) => a + (t.scan_count ?? 0), 0);
   return (
     <Card className="p-5">
       <div className="flex items-center justify-between">
@@ -83,6 +81,12 @@ function MonitorHealthCard({ tables }: { tables: TableSummary[] }) {
             </span>
           </div>
         ))}
+      </div>
+      <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
+        <span className="text-slate-600">Scans</span>
+        <span className="font-medium text-navy">
+          {totalScans.toLocaleString()} across {tables.length} table{tables.length === 1 ? "" : "s"}
+        </span>
       </div>
     </Card>
   );
@@ -109,32 +113,16 @@ export function volumeGapSentence(points: { ts: string }[]): string | null {
   return `need ${missing} more ${day} ${noun} before volume can alert`;
 }
 
-export async function withVolumeNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.volume !== "healthy") return table;
-      try {
-        const points = (await api.pillarHistory(monitorId, table.table_ref, "volume")).data.points;
-        const note = volumeGapSentence(points);
-        return note ? { ...table, volume_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
-
+// LOAD-time column names only. Business/event dates (order_date, event_time) describe when the data
+// HAPPENED, not when the table loaded — picking them reports a freshly-loaded table as stale.
 const WATERMARK_NAMES = [
   "load_ts",
   "ingested_at",
   "loaded_at",
   "inserted_at",
-  "created_at",
   "updated_at",
   "modified_at",
-  "event_time",
-  "orderdate",
-  "order_date",
+  "created_at",
 ];
 
 export function suggestWatermark(columns: ColumnStat[] | null): { column: string; type: string } | null {
@@ -157,40 +145,23 @@ export function suggestWatermark(columns: ColumnStat[] | null): { column: string
       (dtype.includes("DATE") && !dtype.includes("TIME")) || low.endsWith("date") ? "date" : "timestamp";
     if (!best || rank < best.rank) best = { rank, column: raw, type };
   }
-  return best ? { column: best.column, type: best.type } : null;
-}
-
-export function freshnessGapSentence(
-  headline: string | null | undefined,
-  watermark: string | null | undefined,
-  suggestion: { column: string } | null,
-): string | null {
-  if (headline && headline !== "Not configured yet") return headline;
-  if (watermark) return `No scan has read ${watermark}`;
-  if (suggestion) return `${suggestion.column} looks like the load time`;
-  return null;
-}
-
-export async function withFreshnessNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.freshness !== "unknown") return table;
-      try {
-        const detail = (await api.tablePillars(monitorId, table.table_ref)).data;
-        const card = detail.pillars.find((pillar) => pillar.pillar === "freshness");
-        const watermark = detail.watermark_column;
-        let suggestion = detail.suggested_watermark ?? null;
-        if (!watermark && !suggestion && (!card || card.headline === "Not configured yet")) {
-          const cols = (await api.tableColumns(monitorId, table.table_ref)).data;
-          suggestion = suggestWatermark(cols);
-        }
-        const note = freshnessGapSentence(card?.headline, watermark, suggestion);
-        return note ? { ...table, freshness_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
+  if (best) return { column: best.column, type: best.type };
+  // Fallback for non-standard names (e.g. SRC_EFF_START_TMSP): accept ONLY a date/timestamp column
+  // whose name clearly reads as a load/ingest/update time. A plain business date (order_date,
+  // event_date, …) is NOT guessed — reporting a false "stale" from a business date erodes trust;
+  // better to leave freshness unconfigured and let the user pick. SCD2 is auto-wired server-side.
+  let typed: { column: string; type: string } | null = null;
+  for (const col of columns) {
+    const dtype = (col.data_type || "").toUpperCase();
+    if (!/DATE|TIME|TIMESTAMP/.test(dtype)) continue;
+    const low = col.column.toLowerCase();
+    if (/end|_to\b|valid_to|expir/.test(low)) continue; // never an end/expiry column
+    const isLoadish = /load|ingest|insert|updat|modif|creat|eff_start|effective|arriv|sync|etl|_ts$|_tmsp$/.test(low);
+    if (!isLoadish) continue; // don't guess a business date
+    typed = { column: col.column, type: dtype.includes("DATE") && !dtype.includes("TIME") ? "date" : "timestamp" };
+    break;
+  }
+  return typed;
 }
 
 export function qualityGapSentence(
@@ -210,52 +181,7 @@ export function qualityGapSentence(
   return queryShape === "check" ? "The last check did not score columns" : "No scan has scored quality";
 }
 
-export async function withQualityNotes(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      if (table.pillars?.quality !== "unknown") return table;
-      try {
-        const detail = (await api.tablePillars(monitorId, table.table_ref)).data;
-        const note = qualityGapSentence(detail.pillars, detail.query_shape);
-        return note ? { ...table, quality_note: note } : table;
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
-
-export async function annotateTables(monitorId: string, tables: TableSummary[]): Promise<TableSummary[]> {
-  const typed = await withoutUntypedSchema(monitorId, tables);
-  const withVolume = await withVolumeNotes(monitorId, typed);
-  const withFreshness = await withFreshnessNotes(monitorId, withVolume);
-  return withQualityNotes(monitorId, withFreshness);
-}
-
 export const TYPE_GAP = "Types were not recorded, so a type change would be missed";
-
-export async function withoutUntypedSchema(
-  monitorId: string,
-  tables: TableSummary[],
-): Promise<TableSummary[]> {
-  return Promise.all(
-    tables.map(async (table) => {
-      const status = table.pillars?.schema;
-      if (status !== "healthy" && status !== "unknown") return table;
-      try {
-        const cols = (await api.tableColumns(monitorId, table.table_ref)).data;
-        if (cols.length === 0 || cols.some((column) => column.data_type)) return table;
-        return {
-          ...table,
-          pillars: { ...table.pillars, schema: "unknown" },
-          schema_note: TYPE_GAP,
-        };
-      } catch {
-        return table;
-      }
-    }),
-  );
-}
 
 export function tableStanding(t: TableSummary): Standing {
   const badge = honestyBadge(
@@ -360,13 +286,7 @@ export default function MonitorDetail() {
   const [err, setErr] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all");
-  const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [scheduleCron, setScheduleCron] = useState<string | null>(null);
-  const [lookbackDays, setLookbackDays] = useState(30);
-  const [alertPolicy, setAlertPolicy] = useState<AlertPolicy>(DEFAULT_ALERT_POLICY);
   const [confirmName, setConfirmName] = useState("");
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -391,14 +311,12 @@ export default function MonitorDetail() {
     setTables(null);
     setErr(null);
     setAudit(null);
-    setEditing(false);
     setRemoving(false);
     api.getMonitor(monitorId).then((r) => setMonitor(r.data)).catch((e) => setErr((e as Error).message));
     api.systemInfo().then((r) => setChecksOff(!r.data.scheduler.enabled)).catch(() => setChecksOff(false));
     api
       .listTables(monitorId)
-      .then((r) => annotateTables(monitorId, r.data))
-      .then(setTables)
+      .then((r) => setTables(r.data))  // notes are computed server-side and returned inline
       .catch(() => setTables([]));
     api.listIncidents(true)
       .then((r) => setIncidents(r.data.filter((i) => i.monitor_id === monitorId)))
@@ -415,27 +333,6 @@ export default function MonitorDetail() {
       .then((r) => setVolumeHist(r.data.points)).catch(() => setVolumeHist([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables]);
-
-  async function saveDetails() {
-    setBusy(true);
-    setFormErr(null);
-    try {
-      const saved = await api.updateMonitor(monitorId, {
-        name: name.trim(),
-        description,
-        schedule_cron: scheduleCron ?? "",
-        lookback_days: lookbackDays,
-        alert_policy: alertPolicy,
-      });
-      setMonitor(saved.data);
-      setEditing(false);
-      loadAudit(monitorId);
-    } catch (e) {
-      setFormErr((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function removeMonitor() {
     setBusy(true);
@@ -501,7 +398,7 @@ export default function MonitorDetail() {
     try {
       await api.runMonitor(monitorId);
       const r = await api.listTables(monitorId);
-      setTables(await annotateTables(monitorId, r.data));
+      setTables(r.data);
     } catch (e) {
       setFormErr((e as Error).message);
     } finally {
@@ -515,7 +412,7 @@ export default function MonitorDetail() {
     try {
       for (const ref of scanRefs) await api.profileTable(monitorId, ref);
       const r = await api.listTables(monitorId);
-      setTables(await annotateTables(monitorId, r.data));
+      setTables(r.data);
       setConfirmScan(false);
     } catch (e) {
       setFormErr((e as Error).message);
@@ -562,13 +459,12 @@ export default function MonitorDetail() {
             </p>
             {checksOff && <p className="mt-1 max-w-3xl text-sm text-amber-800">{CHECKS_OFF}</p>}
           </div>
-          {!editing && !removing && (
+          {!removing && (
             <div className="flex shrink-0 gap-2">
               <Button
                 variant="ghost"
                 onClick={() => {
                   setFormErr(null);
-                  setEditing(false);
                   setRemoving(false);
                   setConfirmScan(true);
                 }}
@@ -614,70 +510,6 @@ export default function MonitorDetail() {
                 {busy ? "Scanning…" : "Scan these tables"}
               </Button>
               <Button variant="ghost" onClick={() => setConfirmScan(false)} disabled={busy}>
-                Cancel
-              </Button>
-            </div>
-          </Card>
-        )}
-        {editing && (
-          <Card className="mt-4 max-w-xl space-y-3 p-4">
-            <Field label="Name">
-              <TextInput value={name} onChange={(e) => setName(e.target.value)} autoFocus />
-            </Field>
-            <Field label="Description" hint="What this monitor is for, and who relies on it.">
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                rows={3}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
-              />
-            </Field>
-            <Field label="Schedule" hint="When this monitor's checks run automatically (UTC).">
-              <SchedulePicker value={scheduleCron} onChange={setScheduleCron} />
-              {checksOff && scheduleCron && (
-                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                  The background scheduler is off on this server, so this schedule is saved but
-                  won't run until it's enabled (Admin → System, or set
-                  <span className="font-mono"> DVP_SCHEDULER_ENABLED=true</span>). Use
-                  <span className="font-medium"> Check now</span> to run on demand.
-                </p>
-              )}
-            </Field>
-            <Field
-              label="Analysis window"
-              hint="How far back this monitor analyzes data for baselines, anomaly detection, and charts."
-            >
-              <select
-                value={lookbackDays}
-                onChange={(e) => setLookbackDays(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
-              >
-                <option value={7}>Last 7 days</option>
-                <option value={14}>Last 14 days</option>
-                <option value={30}>Last 30 days</option>
-                <option value={60}>Last 60 days</option>
-                <option value={90}>Last 90 days</option>
-                <option value={180}>Last 180 days</option>
-                <option value={365}>Last 365 days</option>
-              </select>
-            </Field>
-            <div className="border-t border-slate-100 pt-3">
-              <div className="mb-2 text-sm font-semibold text-navy">Alerts</div>
-              <p className="mb-3 text-xs text-slate-500">
-                Severe and warning thresholds — applied to every table and file in this monitor.
-              </p>
-              <AlertPolicyFields
-                value={alertPolicy}
-                onChange={setAlertPolicy}
-                isFile={alertPolicy.freshness.source === "file_arrival"}
-              />
-            </div>
-            {formErr && <p className="text-sm text-rose-600">{formErr}</p>}
-            <div className="flex gap-2">
-              <Button onClick={saveDetails} disabled={busy || !name.trim()}>
-                Save
-              </Button>
-              <Button variant="ghost" onClick={() => setEditing(false)} disabled={busy}>
                 Cancel
               </Button>
             </div>

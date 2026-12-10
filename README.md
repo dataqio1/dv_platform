@@ -81,4 +81,4 @@ pytest
 
 ## License
 
-Proprietary — DataQ.
+Proprietary — DV Platform.

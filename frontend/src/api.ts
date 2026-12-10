@@ -8,6 +8,7 @@ import type {
   CompareBatch,
   CompareJob,
   Connection,
+  TableMatchResult,
   HistoryPoint,
   Incident,
   IncidentComment,
@@ -52,6 +53,8 @@ import type {
   WatermarkDetect,
   WatermarkValidation,
   Warning,
+  TeamInfo,
+  AutosysGraph,
 } from "./types";
 
 const BASE = "/api/v1";
@@ -69,10 +72,26 @@ export class ApiError extends Error {
   }
 }
 
+// ---- active tenant (team) ----
+// Every request carries the chosen team as X-Group-Id so the server scopes it to that tenant.
+// A user who belongs to one team never needs this (the server defaults); multi-team users pick.
+const GROUP_KEY = "dvp.active_group";
+
+export function getActiveGroupId(): string | null {
+  try { return localStorage.getItem(GROUP_KEY); } catch { return null; }
+}
+export function setActiveGroupId(id: string | null): void {
+  try { id ? localStorage.setItem(GROUP_KEY, id) : localStorage.removeItem(GROUP_KEY); } catch { /* ignore */ }
+}
+export function tenantHeaders(): Record<string, string> {
+  const g = getActiveGroupId();
+  return g ? { "X-Group-Id": g } : {};
+}
+
 async function call<T>(method: string, path: string, body?: unknown): Promise<ApiResult<T>> {
   const res = await fetch(BASE + path, {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers: { ...tenantHeaders(), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const text = await res.text();
@@ -163,6 +182,14 @@ export const api = {
         schema
       )}&table=${encodeURIComponent(table)}${database ? `&database=${encodeURIComponent(database)}` : ""}`
     ),
+  // Batch row counts for many tables in one request (one warehouse metadata query, cached).
+  // Returns a map keyed by `rowcount:<db>:<schema>:<table>`.
+  rowCounts: (connectionId: string, items: { schema: string; table: string; database?: string }[]) =>
+    call<{ counts: Record<string, { count: number | null; approx: boolean | null }> }>(
+      "POST",
+      `/connections/${seg(connectionId)}/rowcount:batch`,
+      { items },
+    ),
   // a few preview rows from a table/view
   sampleRows: (connectionId: string, schema: string, table: string, limit = 20, database?: string) =>
     call<{ columns: string[]; rows: unknown[][] }>(
@@ -236,10 +263,17 @@ export const api = {
       "GET",
       "/table-metadata/pattern-specs"
     ),
-  classifyPattern: (columns: { name: string; data_type: string }[], rowCount?: number | null) =>
+  classifyPattern: (
+    columns: { name: string; data_type: string }[],
+    rowCount?: number | null,
+    convention?: Record<string, string> | null,
+  ) =>
     call<Record<string, unknown>>("POST", "/table-metadata/classify", {
       columns,
       row_count: rowCount ?? null,
+      // The selected ETL tool's role→column map, so auto-detect resolves the tool's declared
+      // columns (e.g. batch_id → INGEST_BATCH_ID) convention-first.
+      convention: convention && Object.keys(convention).length ? convention : undefined,
     }),
   ruleSuggestions: (loadPattern: string) =>
     call<RuleSuggestion[]>("GET", `/table-metadata/rule-suggestions?load_pattern=${encodeURIComponent(loadPattern)}`),
@@ -316,6 +350,9 @@ export const api = {
   pillarHistory: (monitorId: string, tableRef: string, pillar: string, sinceDays?: number) =>
     call<{
       points: HistoryPoint[];
+      daily?: HistoryPoint[] | null; // volume only: the companion "daily load" series (rows/day)
+      // freshness: completed-load records (time-of-day chart + troubleshooting tooltip)
+      load_times?: { ts: string; value: number; batch_id?: string | number | null; duration_seconds?: number | null }[] | null;
       metric: string;
       pillar: string;
       load_type?: string;
@@ -334,10 +371,23 @@ export const api = {
       "GET",
       `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/columns/${seg(column)}/history`
     ),
+  // Per-day DQ-rule pass rate for the table (the "DQ rules — passing %" trend).
+  tableRulesHistory: (monitorId: string, tableRef: string, sinceDays?: number) =>
+    call<{ points: (HistoryPoint & { passed?: number; failed?: number; total?: number })[]; rule_count: number }>(
+      "GET",
+      `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/rules/history${sinceDays ? `?since_days=${sinceDays}` : ""}`,
+    ),
   profileTable: (monitorId: string, tableRef: string) =>
     call<Record<string, unknown>>("POST", `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}:profile`),
   suggestFreshness: (monitorId: string, tableRef: string) =>
-    call<{ suggestion: Record<string, unknown> | null; loads_observed: number; enough_history: boolean; message: string | null }>(
+    call<{
+      suggestion: Record<string, unknown> | null;
+      // Schedule derived from the load history: a polling cron + the freshness (deadline) policy.
+      schedule: { cron: string; freshness: Record<string, unknown>; description: string } | null;
+      loads_observed: number;
+      enough_history: boolean;
+      message: string | null;
+    }>(
       "GET",
       `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/freshness:suggest`,
     ),
@@ -378,6 +428,38 @@ export const api = {
     call<MetadataConvention>("PUT", `/metadata-conventions/${seg(id)}`, body),
   deleteMetadataConvention: (id: string) =>
     call<void>("DELETE", `/metadata-conventions/${seg(id)}`),
+  // Create an ETL tool from an uploaded YAML (filled from the shipped template). Raw-text body —
+  // the server validates against the fixed role vocabulary and stores it as this group's own tool.
+  uploadMetadataConventionYaml: async (yamlText: string): Promise<ApiResult<MetadataConvention>> => {
+    const res = await fetch(`${BASE}/metadata-conventions/upload`, {
+      method: "POST",
+      headers: { ...tenantHeaders(), "content-type": "application/x-yaml" },
+      body: yamlText,
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : {};
+    if (!res.ok) throw new ApiError(json.detail || json.title || `HTTP ${res.status}`, res.status);
+    return { data: json.data as MetadataConvention, warnings: (json.warnings as Warning[]) || [] };
+  },
+  // Fetch an existing tool's definition as YAML TEXT (not a download) so Edit can show the exact
+  // YAML the customer provided, for an in-place edit-and-save round-trip. Sends tenant headers.
+  getMetadataConventionYaml: async (id: string): Promise<string> => {
+    const res = await fetch(`${BASE}/metadata-conventions/${seg(id)}/yaml`, {
+      headers: { ...tenantHeaders() },
+    });
+    if (!res.ok) throw new ApiError(`Failed to load YAML (HTTP ${res.status})`, res.status);
+    return res.text();
+  },
+  // Parse + validate YAML WITHOUT saving → the structured {name, roles, scd2, freshness}. Used to
+  // save YAML edits back to an existing tool (validate → PUT) so no duplicate is created.
+  validateMetadataConventionYaml: (yamlText: string) =>
+    call<{ name: string; roles: Record<string, string>; scd2?: Record<string, unknown> | null;
+           freshness?: Record<string, unknown> | null }>(
+      "POST", "/metadata-conventions/validate", { yaml: yamlText }),
+  // Download links (used in <a href download>): the blank CDC Type-2 template, and an existing tool
+  // exported back to YAML for the edit-and-reupload round-trip.
+  metadataConventionTemplateUrl: () => `${BASE}/metadata-conventions/template`,
+  metadataConventionYamlUrl: (id: string) => `${BASE}/metadata-conventions/${seg(id)}/yaml`,
   // Auto-create a suggested DQ rule pack for selected tables from a SAMPLE of the last batch
   // (no full scan). Rules land as state=suggested, origin=system for accept/remove.
   suggestPack: (monitorId: string, body: { tables?: string[]; sample_size?: number; level?: number; persist?: boolean }) =>
@@ -392,6 +474,11 @@ export const api = {
     call<Rule[]>("GET", `/monitors/${seg(monitorId)}/tables/${seg(tableRef)}/rules`),
   createRule: (monitorId: string, body: Record<string, unknown>) =>
     call<Rule>("POST", `/monitors/${seg(monitorId)}/rules`, body),
+  // Edit a rule (thresholds/range bounds via `config`, severity, state=enabled/disabled, …).
+  updateRule: (monitorId: string, ruleId: string, body: Record<string, unknown>) =>
+    call<Rule>("PATCH", `/monitors/${seg(monitorId)}/rules/${seg(ruleId)}`, body),
+  deleteRule: (monitorId: string, ruleId: string) =>
+    call<unknown>("DELETE", `/monitors/${seg(monitorId)}/rules/${seg(ruleId)}`),
   // Generate suggested rules from a sample (latest watermark batch, else N rows); nothing saved.
   suggestRulesFromSample: (monitorId: string, body: { level: number; sample_size?: number }) =>
     call<{ level: number; sample_size: number; sampled: number; watermark_used: boolean; table_ref: string; rules: Record<string, unknown>[] }>(
@@ -459,6 +546,9 @@ export const api = {
       jobs: ActiveJob[]; running: number; queued: number; total: number; concurrency: number | null;
       pool?: PoolStats;
     }>("GET", "/compares/active"),
+  // Observability monitor runs in flight (for the bell, alongside compares).
+  activeMonitorRuns: () =>
+    call<{ id: string; monitor_id: string; name: string; started_at: string | null; status: string; error: string | null; progress: { done: number | null; total: number | null; table: string | null } }[]>("GET", "/monitors:active"),
   // Column mapping. mode "fuzzy" (names, instant) or "deep" (samples data, probabilistic).
   // Key detection is opt-in — pass detectKey=true, or call detectKeys.
   suggestMapping: (source: Record<string, unknown>, target: Record<string, unknown>, detectKey = false, mode: "fuzzy" | "deep" = "fuzzy") =>
@@ -518,6 +608,10 @@ export const api = {
   // Variable names this test case references ({{var}} in table/sql/schema/db/filter/key).
   jobVariables: (jobId: string) => call<string[]>("GET", `/compares/${seg(jobId)}/variables`),
   runBatch: (body: Record<string, unknown>) => call<CompareBatch>("POST", "/compares/batch", body),
+  // Propose source→target table pairs across two schemas by name (fuzzy + overrides) so a batch
+  // can compare only the overlap of an asymmetric set (e.g. 1000-table Oracle vs 100-table SF).
+  matchBatchTables: (body: Record<string, unknown>) =>
+    call<TableMatchResult>("POST", "/compares/batch:match-tables", body),
   // Async: creates the batch + enqueues every pair on the worker tier, returns immediately
   // (status "queued") so the UI can navigate away while the compares run.
   submitBatch: (body: Record<string, unknown>) =>
@@ -558,6 +652,15 @@ export const api = {
 
   // identity
   me: () => call<{ user_id: string; org_id: string; group_id: string; role: string; permissions: string[] }>("GET", "/me"),
+  // Teams (tenants) the signed-in user may act within — feeds the workspace switcher.
+  myGroups: () => call<TeamInfo[]>("GET", "/me/groups"),
+
+  // In-app copilot chat (per-tenant LLM or the built-in assistant).
+  copilotStatus: () => call<{ configured: boolean; provider: string; name: string }>("GET", "/copilot/status"),
+  copilotChat: (messages: { role: string; content: string }[]) =>
+    call<{ answer: string; steps: { tool: string; args: Record<string, unknown>; ok: boolean }[]; provider: string; configured: boolean }>(
+      "POST", "/copilot/chat", { messages },
+    ),
 
   // admin — members, system, audit
   systemInfo: () => call<SystemInfo>("GET", "/system/info"),
@@ -580,6 +683,15 @@ export const api = {
     const qs = auditQuery(opts).toString();
     return `${BASE}/audit/export${qs ? `?${qs}` : ""}`;
   },
+  // super-admin — org-wide audit across every team (each entry tagged by team)
+  orgAudit: (opts?: AuditQuery) => {
+    const qs = auditQuery(opts).toString();
+    return call<AuditEntry[]>("GET", `/org/audit${qs ? `?${qs}` : ""}`);
+  },
+  orgAuditExportUrl: (opts?: AuditQuery) => {
+    const qs = auditQuery(opts).toString();
+    return `${BASE}/org/audit/export${qs ? `?${qs}` : ""}`;
+  },
 
   // admin — people & access (RBAC matrix + service identities)
   roleMatrix: () => call<RoleMatrix>("GET", "/access/roles"),
@@ -595,6 +707,14 @@ export const api = {
     call<OrgSetting>("GET", `/settings/${key}`),
   setOrgSettings: (key: "organization" | "auth" | "governance", value: Record<string, unknown>) =>
     call<OrgSetting>("PUT", `/settings/${key}`, { value }),
+  // super-admin — ENTERPRISE-WIDE policy (applies to every team; writes require org admin)
+  orgPolicy: (key: "auth" | "identity") => call<OrgSetting>("GET", `/org/${key}`),
+  setOrgPolicy: (key: "auth" | "identity", value: Record<string, unknown>) =>
+    call<OrgSetting>("PUT", `/org/${key}`, { value }),
+  // super-admin — team (group) management across the org
+  listTeams: () => call<{ id: string; name: string; description: string | null; created_at: string | null; members: number }[]>("GET", "/org/teams"),
+  createTeam: (name: string) => call<{ id: string; name: string }>("POST", "/org/teams", { name }),
+  renameTeam: (id: string, name: string) => call<{ id: string; name: string }>("PATCH", `/org/teams/${seg(id)}`, { name }),
   // admin — worker-pool compute limits (memory GB + vCPUs) + live pool usage
   getCompute: () =>
     call<{ value: { total_memory_gb?: number; max_vcpus?: number }; pool?: PoolStats }>("GET", "/settings/compute"),
@@ -603,7 +723,23 @@ export const api = {
 
   // admin — integrations (outbound channels + routing)
   integrationSpecs: () => call<IntegrationSpecs>("GET", "/integrations/provider-specs"),
-  listIntegrations: () => call<Integration[]>("GET", "/integrations"),
+  listIntegrations: (category?: string) =>
+    call<Integration[]>("GET", `/integrations${category ? `?category=${encodeURIComponent(category)}` : ""}`),
+  // Autosys job dependency graph around a box (parents + children) with each box's status on a day.
+  autosysGraph: (id: string, root: string, day?: string, depth = 2) =>
+    call<AutosysGraph>("GET", `/integrations/${seg(id)}/autosys/graph?root=${encodeURIComponent(root)}${day ? `&day=${day}` : ""}&depth=${depth}`),
+  autosysHistory: (id: string, root: string, opts?: { since?: string; until?: string; depth?: number }) =>
+    call<{ root: string; boxes: { name: string; series: { day: string; status: string; end: string | null; duration_seconds: number | null }[] }[] }>(
+      "GET", `/integrations/${seg(id)}/autosys/history?root=${encodeURIComponent(root)}&depth=${opts?.depth ?? 2}${opts?.since ? `&since=${opts.since}` : ""}${opts?.until ? `&until=${opts.until}` : ""}`),
+  // Dashboards (across BI sources) that consume a table — its downstream blast radius.
+  impactedDashboards: (tableRef: string) =>
+    call<{ table_ref: string; dashboards: { name: string; workbook: string | null; status: string; last_refresh_at: string | null; source: string }[]; failed: string[] }>(
+      "GET", `/integrations/bi/impact?table_ref=${encodeURIComponent(tableRef)}`),
+  // Boxes an Autosys job source exposes (+ an auto-match suggestion for a table).
+  discoverBoxes: (id: string, tableRef?: string) =>
+    call<{ boxes: { name: string; status: string; last_end: string | null; depends_on: string[] }[]; suggested: string | null }>(
+      "GET", `/integrations/${seg(id)}/boxes${tableRef ? `?table_ref=${encodeURIComponent(tableRef)}` : ""}`,
+    ),
   createIntegration: (body: { provider: string; name: string; values: Record<string, unknown>; enabled?: boolean }) =>
     call<Integration>("POST", "/integrations", body),
   updateIntegration: (id: string, body: Record<string, unknown>) =>
@@ -613,9 +749,9 @@ export const api = {
   integrationDeliveries: (id: string, limit = 20) =>
     call<Record<string, unknown>[]>("GET", `/integrations/${seg(id)}/deliveries?limit=${limit}`),
   listRoutes: () => call<NotificationRoute[]>("GET", "/integrations/routes"),
-  createRoute: (body: { event?: string; min_severity: string; integration_id: string; enabled?: boolean }) =>
+  createRoute: (body: { event?: string; min_severity: string; integration_id: string; enabled?: boolean; monitor_id?: string | null; dimensions?: string[]; quiet_hours?: Record<string, unknown> }) =>
     call<NotificationRoute>("POST", "/integrations/routes", body),
-  updateRoute: (id: string, body: { min_severity?: string; enabled?: boolean }) =>
+  updateRoute: (id: string, body: { min_severity?: string; enabled?: boolean; monitor_id?: string | null; dimensions?: string[]; quiet_hours?: Record<string, unknown> }) =>
     call<NotificationRoute>("PATCH", `/integrations/routes/${seg(id)}`, body),
   deleteRoute: (id: string) => call<unknown>("DELETE", `/integrations/routes/${seg(id)}`),
 

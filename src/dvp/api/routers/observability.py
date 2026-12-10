@@ -272,6 +272,12 @@ def run_monitor(monitor_id: str, ctx: ContextDep, container: ContainerDep) -> Ap
     return ApiResponse.ok(svc.run_monitor(ctx, monitor_id))
 
 
+@router.get("/monitors:active")
+def active_monitor_runs(ctx: ContextDep, container: ContainerDep) -> ApiResponse[list[dict]]:
+    """Observability monitor runs currently in flight — powers the top-bar bell alongside compares."""
+    return ApiResponse.ok(MonitorRunner(container.metadata, container.secrets).active_runs(ctx))
+
+
 @router.post("/monitors/{monitor_id}/rules:suggest-from-sample")
 def suggest_rules_from_sample(
     monitor_id: str, body: SuggestFromSample, ctx: ContextDep, container: ContainerDep
@@ -405,5 +411,21 @@ def get_column_history(
     return ApiResponse.ok(
         TableObservabilityService(container.metadata).get_column_history(
             ctx, monitor_id, table_ref, column, limit
+        )
+    )
+
+
+@router.get("/monitors/{monitor_id}/tables/{table_ref}/rules/history")
+def get_rules_history(
+    monitor_id: str,
+    table_ref: str,
+    ctx: ContextDep,
+    container: ContainerDep,
+    since_days: int | None = None,
+) -> ApiResponse[dict]:
+    """Per-day DQ-rule pass rate for the table (the 'DQ rules — passing %' trend)."""
+    return ApiResponse.ok(
+        TableObservabilityService(container.metadata).get_rules_history(
+            ctx, monitor_id, table_ref, since_days
         )
     )

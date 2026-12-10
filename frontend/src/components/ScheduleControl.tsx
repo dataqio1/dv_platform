@@ -10,10 +10,53 @@ export const SCHEDULE_PRESETS: { label: string; cron: string }[] = [
   { label: "Weekly · Mon 02:00", cron: "0 2 * * 1" },
 ];
 
-/** Human label for a cron if it matches a known preset, else the raw expression. */
+const DOW_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const pad2 = (n: number) => String(n).padStart(2, "0");
+const ordinal = (n: number) => {
+  const s = ["th", "st", "nd", "rd"], v = n % 100;
+  return `${n}${s[(v - 20) % 10] || s[v] || s[0]}`;
+};
+
+/** Plain-English description of a standard 5-field cron, or null if the shape isn't recognised
+ *  (caller then shows the raw expression). Covers the common cadences users actually set. */
+export function humanizeCron(cron: string): string | null {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const [min, hr, dom, mon, dow] = parts;
+  const everyN = (f: string) => { const m = f.match(/^\*\/(\d+)$/); return m ? Number(m[1]) : null; };
+  const numeric = (f: string) => (/^\d+$/.test(f) ? Number(f) : null);
+  const allDate = dom === "*" && mon === "*"; // no day-of-month / month restriction
+  const time = numeric(min) !== null && numeric(hr) !== null ? `${pad2(Number(hr))}:${pad2(Number(min))}` : null;
+
+  // Every N minutes
+  const mN = everyN(min);
+  if (mN && hr === "*" && allDate && dow === "*") return mN === 1 ? "Every minute" : `Every ${mN} minutes`;
+  // Every N hours
+  const hN = everyN(hr);
+  if (hN && numeric(min) !== null && allDate && dow === "*") return hN === 1 ? "Hourly" : `Every ${hN} hours`;
+  // Hourly (at :mm)
+  if (numeric(min) !== null && hr === "*" && allDate && dow === "*")
+    return Number(min) === 0 ? "Hourly" : `Hourly at :${pad2(Number(min))}`;
+  if (!time) return null;
+  // Weekday / weekend / specific weekday(s)
+  if (allDate) {
+    if (dow === "*") return `Daily at ${time}`;
+    if (dow === "1-5") return `Weekdays at ${time}`;
+    if (["0,6", "6,0", "6,7", "0,6,7"].includes(dow)) return `Weekends at ${time}`;
+    if (/^[0-7]$/.test(dow)) return `Weekly on ${DOW_NAMES[Number(dow) % 7]} at ${time}`;
+    if (/^[0-7](,[0-7])+$/.test(dow))
+      return `${dow.split(",").map((d) => DOW_NAMES[Number(d) % 7]).join(", ")} at ${time}`;
+  }
+  // Monthly on a day-of-month
+  if (numeric(dom) !== null && mon === "*" && dow === "*")
+    return `Monthly on the ${ordinal(Number(dom))} at ${time}`;
+  return null;
+}
+
+/** Human label for a cron: a known-preset label, else a plain-English description, else the raw cron. */
 export function scheduleLabel(cron: string | null | undefined): string | null {
   if (!cron) return null;
-  return SCHEDULE_PRESETS.find((p) => p.cron === cron)?.label ?? cron;
+  return SCHEDULE_PRESETS.find((p) => p.cron === cron)?.label ?? humanizeCron(cron) ?? cron;
 }
 
 /** Compact, read-only clock chip for a test-case row: shown only when a schedule exists.
@@ -68,7 +111,7 @@ export function ScheduleControl({ cron, nextRun, onSet }: {
         }`}
       >
         <option value="__off__">Manual (no schedule)</option>
-        {!isPreset && <option value={cron!}>⏱ {cron}</option>}
+        {!isPreset && <option value={cron!}>⏱ {scheduleLabel(cron)}</option>}
         {SCHEDULE_PRESETS.map((p) => (
           <option key={p.cron} value={p.cron}>⏱ {p.label}</option>
         ))}

@@ -40,6 +40,10 @@ def test_resolve_with_disposition_ok_and_false(client, container, ctx):
     assert r["status"] == "resolved" and r["resolution"] == "ok" and r["resolved_by"] == ctx.user_id
     # the note became a comment
     assert any("backfill" in c["body"] for c in svc.comments(ctx, a))
+    # list/get resolve resolved_by to a display name (not a raw id) for the UI.
+    got = svc.get(ctx, a)
+    assert "resolved_by_name" in got
+    assert any(i["id"] == a and "resolved_by_name" in i for i in svc.list(ctx))
 
     # different incident → false positive
     b = IncidentService(container.metadata).open_or_update(

@@ -6,6 +6,10 @@ from __future__ import annotations
 
 import pytest
 
+# Opt-in: excluded from the default run (addopts `-m "not spark"`) because the JVM/Spark session
+# is heavy and environment-fragile. Run with `pytest -m spark` / `make test-spark`.
+pytestmark = pytest.mark.spark
+
 pytest.importorskip("pyspark")
 
 from dvp.testing_engine.rowcompare import CompareOptions, compare_rows  # noqa: E402

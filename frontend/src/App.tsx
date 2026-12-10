@@ -1,35 +1,43 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Shell from "./components/Shell";
 import FeedbackWidget from "./components/FeedbackWidget";
-import Preferences from "./pages/Preferences";
-import Connections from "./pages/Connections";
-import ConfirmWatch from "./pages/ConfirmWatch";
-import Monitors from "./pages/Monitors";
-import MonitorDetail from "./pages/MonitorDetail";
-import CreateMonitor from "./pages/CreateMonitor";
-import TableObservability from "./pages/TableObservability";
-import ProjectWorkspace, { CompareFromIncident } from "./pages/DataValidation";
-import FindColumn from "./pages/FindColumn";
-import CompareDetail from "./pages/CompareDetail";
-import CompareEdit from "./pages/CompareEdit";
-import CompareClone from "./pages/CompareClone";
-import CompareBatchDetail from "./pages/CompareBatchDetail";
-import CompareBatchEdit from "./pages/CompareBatchEdit";
-import Incidents from "./pages/Incidents";
-import Projects from "./pages/Projects";
-import Reports from "./pages/Reports";
-import AdminLayout from "./pages/admin/AdminLayout";
-import AdminMembers from "./pages/admin/Members";
-import AdminAccess from "./pages/admin/Access";
-import AdminOrganization from "./pages/admin/Organization";
-import AdminAudit from "./pages/admin/AuditLog";
-import AdminSystem from "./pages/admin/SystemInfo";
-import AdminIntegrations from "./pages/admin/Integrations";
-import AdminCompute from "./pages/admin/Compute";
-import AdminEtlTools from "./pages/admin/EtlTools";
-import AdminFeedback from "./pages/admin/Feedback";
+import { Spinner } from "./components/ui";
 import { usePrefs } from "./prefs";
+
+// Route-level code splitting: each page is its own chunk, so the first load doesn't pull in every
+// screen (admin, compares, the observability charts, …). The Shell/frame stays eager.
+const Preferences = lazy(() => import("./pages/Preferences"));
+const Connections = lazy(() => import("./pages/Connections"));
+const ConfirmWatch = lazy(() => import("./pages/ConfirmWatch"));
+const Monitors = lazy(() => import("./pages/Monitors"));
+const MonitorDetail = lazy(() => import("./pages/MonitorDetail"));
+const CreateMonitor = lazy(() => import("./pages/CreateMonitor"));
+const TableObservability = lazy(() => import("./pages/TableObservability"));
+const ProjectWorkspace = lazy(() => import("./pages/DataValidation"));
+const CompareFromIncident = lazy(() =>
+  import("./pages/DataValidation").then((m) => ({ default: m.CompareFromIncident })));
+const FindColumn = lazy(() => import("./pages/FindColumn"));
+const AutosysGraph = lazy(() => import("./pages/AutosysGraph"));
+const CompareDetail = lazy(() => import("./pages/CompareDetail"));
+const CompareEdit = lazy(() => import("./pages/CompareEdit"));
+const CompareClone = lazy(() => import("./pages/CompareClone"));
+const CompareBatchDetail = lazy(() => import("./pages/CompareBatchDetail"));
+const CompareBatchEdit = lazy(() => import("./pages/CompareBatchEdit"));
+const Incidents = lazy(() => import("./pages/Incidents"));
+const Projects = lazy(() => import("./pages/Projects"));
+const Reports = lazy(() => import("./pages/Reports"));
+const AdminLayout = lazy(() => import("./pages/admin/AdminLayout"));
+const AdminMembers = lazy(() => import("./pages/admin/Members"));
+const AdminAccess = lazy(() => import("./pages/admin/Access"));
+const AdminOrganization = lazy(() => import("./pages/admin/Organization"));
+const AdminTeams = lazy(() => import("./pages/admin/Teams"));
+const AdminAudit = lazy(() => import("./pages/admin/AuditLog"));
+const AdminSystem = lazy(() => import("./pages/admin/SystemInfo"));
+const AdminIntegrations = lazy(() => import("./pages/admin/Integrations"));
+const AdminCompute = lazy(() => import("./pages/admin/Compute"));
+const AdminEtlTools = lazy(() => import("./pages/admin/EtlTools"));
+const AdminFeedback = lazy(() => import("./pages/admin/Feedback"));
 
 // Top-level sections we remember as "where the user last was".
 const SECTIONS = ["observability", "validation", "find-column", "reports", "incidents", "connections"];
@@ -62,12 +70,14 @@ export default function App() {
     <>
       <SectionTracker />
       <Shell>
+        <Suspense fallback={<div className="grid place-items-center py-24"><Spinner /></div>}>
         <Routes>
           <Route path="/" element={<RootRedirect />} />
           <Route path="/observability" element={<Monitors />} />
           <Route path="/observability/new" element={<CreateMonitor />} />
           <Route path="/observability/:monitorId/edit" element={<CreateMonitor />} />
           <Route path="/observability/:monitorId" element={<MonitorDetail />} />
+          <Route path="/jobs" element={<AutosysGraph />} />
           <Route path="/observability/:monitorId/tables/:tableRef" element={<TableObservability />} />
           {/* Project-first: the project list, then a project's test cases. */}
           <Route path="/validation" element={<Projects />} />
@@ -100,12 +110,14 @@ export default function App() {
             <Route path="compute" element={<AdminCompute />} />
             <Route path="integrations" element={<AdminIntegrations />} />
             <Route path="organization" element={<AdminOrganization />} />
+            <Route path="teams" element={<AdminTeams />} />
             <Route path="feedback" element={<AdminFeedback />} />
             <Route path="audit" element={<AdminAudit />} />
             <Route path="system" element={<AdminSystem />} />
           </Route>
           <Route path="*" element={<Navigate to="/observability" replace />} />
         </Routes>
+        </Suspense>
         <FeedbackWidget />
       </Shell>
     </>

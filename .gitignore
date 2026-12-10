@@ -21,6 +21,24 @@ dvp_local.db
 results/
 spark-warehouse/
 
+# Internal dev/benchmark/POC scripts — kept locally, never shipped (embed our own
+# connection ids / benchmark databases). Product + demo-seed scripts stay tracked.
+scripts/backfill_column_stats.py
+scripts/backfill_observability_history.py
+scripts/bench_diff_rates.py
+scripts/copy_tpch_to_oracle.py
+scripts/fix_observability_freshness.py
+scripts/generate_bench.py
+scripts/generate_bench_wide.py
+scripts/hash_probe.py
+scripts/rowhash_poc.py
+scripts/seed_observability_snowflake.py
+scripts/setup_observability_clean.py
+scripts/setup_observability_monitors.py
+scripts/test_fingerprint_gate.py
+scripts/test_sample_gate.py
+scripts/test_systematic_guard.py
+
 # Tooling
 .pytest_cache/
 .mypy_cache/

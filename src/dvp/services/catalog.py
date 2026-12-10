@@ -19,6 +19,7 @@ from dvp.db.session import MetadataStore
 from dvp.services.catalog_cache import (
     CatalogCacheStore,
     databases_key,
+    rowcount_key,
     schemas_key,
     tables_key,
 )
@@ -157,27 +158,92 @@ class CatalogService:
             return {"columns": [], "warnings": [_warn("column_list_failed", str(exc))]}
 
     def row_count(
-        self, ctx: TenantContext, connection_id: str, schema: str, table: str, database: str | None = None
+        self, ctx: TenantContext, connection_id: str, schema: str, table: str,
+        database: str | None = None, refresh: bool = False,
     ) -> dict:
-        """Approximate row count for a table. Prefers a cheap warehouse metadata estimate
-        (e.g. Snowflake INFORMATION_SCHEMA.ROW_COUNT — instant, no scan) so the picker can
-        show ~counts for huge tables without a COUNT(*); falls back to an exact count."""
+        """Approximate row count for a table. Warehouse sources use the cheap metadata estimate
+        (e.g. Snowflake INFORMATION_SCHEMA.ROW_COUNT — instant, no scan) and NEVER a COUNT(*):
+        running an exact count just to populate a picker can take minutes on a large table (the
+        reported slowness). Sources with no estimate (local/file) use an exact count — cheap there.
+        Cached per table like the catalog listings, so repeated picker mounts are free."""
         ctx.require(Permission.READ)
         from dvp.connectors.base import TableRef
 
+        key = rowcount_key(database, schema, table)
+        if not refresh:
+            hit = self.cache.get(ctx, connection_id, key)
+            if hit is not None:
+                return {**hit[0], "warnings": [], "cached": True, "cached_at": hit[1]}
         connector, coords = self._connector(ctx, connection_id)
         ref = TableRef(database=database or coords.get("database") or "", schema=schema, table=table)
+        return self._row_count_via(ctx, connection_id, connector, ref, key)
+
+    def _row_count_via(self, ctx, connection_id, connector, ref, key):  # noqa: ANN001
+        """Resolve + cache one table's count given an already-built connector/ref. Estimate-only on
+        warehouse sources (no COUNT(*) scan); exact count on sources without a metadata estimate."""
         if hasattr(connector, "metadata_row_count"):
             try:
                 est = connector.metadata_row_count(ref)
-                if est is not None:
-                    return {"count": int(est), "approx": True, "warnings": []}
-            except Exception:  # noqa: BLE001 - fall through to exact count
-                pass
+            except Exception as exc:  # noqa: BLE001 - don't 500; and don't scan
+                return {"count": None, "approx": None,
+                        "warnings": [_warn("row_count_estimate_failed", str(exc))]}
+            if est is not None:
+                return self._cached(ctx, connection_id, key, {"count": int(est), "approx": True})
+            # No warehouse figure → show "unknown" rather than hang on a full COUNT(*) scan.
+            return {"count": None, "approx": None,
+                    "warnings": [_warn("row_count_unavailable",
+                                       "no warehouse estimate; skipped COUNT(*) to avoid a full scan")]}
         try:
-            return {"count": int(connector.count(ref)), "approx": False, "warnings": []}
+            return self._cached(ctx, connection_id, key, {"count": int(connector.count(ref)), "approx": False})
         except Exception as exc:  # noqa: BLE001 - surface as warning, don't 500
             return {"count": None, "approx": False, "warnings": [_warn("row_count_failed", str(exc))]}
+
+    def row_counts(
+        self, ctx: TenantContext, connection_id: str, items: list[dict], refresh: bool = False
+    ) -> dict:
+        """Batch row counts for many tables in ONE request (the picker asks for all its tables at
+        once instead of one HTTP call each). Cache hits are served without touching the warehouse;
+        for warehouse misses a single INFORMATION_SCHEMA query returns every table's estimate."""
+        ctx.require(Permission.READ)
+        from dvp.connectors.base import TableRef
+
+        results: dict[str, dict] = {}
+        misses: list[tuple[str, TableRef]] = []
+        default_db = None
+        connector = None
+        for it in items:
+            schema, table = it.get("schema"), it.get("table")
+            if not schema or not table:
+                continue
+            db = it.get("database")
+            k = rowcount_key(db, schema, table)
+            if not refresh:
+                hit = self.cache.get(ctx, connection_id, k)
+                if hit is not None:
+                    results[k] = {**hit[0], "cached": True, "cached_at": hit[1]}
+                    continue
+            if connector is None:
+                connector, coords = self._connector(ctx, connection_id)
+                default_db = coords.get("database") or ""
+            misses.append((k, TableRef(database=db or default_db, schema=schema, table=table)))
+
+        if misses and connector is not None and hasattr(connector, "metadata_row_counts"):
+            # One metadata query (grouped by schema) for all warehouse misses.
+            try:
+                est = connector.metadata_row_counts([r for _k, r in misses])
+            except Exception:  # noqa: BLE001 - fall back to per-table resolution below
+                est = {}
+            for k, ref in misses:
+                e = est.get((ref.schema, ref.table))
+                if e is not None:
+                    results[k] = self._cached(ctx, connection_id, k, {"count": int(e), "approx": True})
+                else:
+                    results[k] = {"count": None, "approx": None,
+                                  "warnings": [_warn("row_count_unavailable", "no warehouse estimate")]}
+        else:
+            for k, ref in misses:
+                results[k] = self._row_count_via(ctx, connection_id, connector, ref, k)
+        return {"counts": results}
 
     def sample(
         self, ctx: TenantContext, connection_id: str, schema: str, table: str,

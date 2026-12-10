@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type AuditQuery } from "../../api";
 import type { AuditEntry } from "../../types";
+import { usePrefs } from "../../prefs";
 import { Button, Card, EmptyState, Field, Spinner, TextInput } from "../../components/ui";
 import { SortTh, useSort } from "../../components/sortable";
 import { fmtDateTime } from "../../tz";
@@ -21,6 +22,9 @@ const hoursAgoLocal = (h: number) => {
 };
 
 export default function AuditLog() {
+  const { can } = usePrefs();
+  const isSuperAdmin = can("manage_org");
+  const [orgWide, setOrgWide] = useState(false);
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [q, setQ] = useState("");
   const [action, setAction] = useState("");
@@ -37,8 +41,9 @@ export default function AuditLog() {
   const load = useCallback(() => {
     setEntries(null);
     setErr(null);
-    api.auditLog(query).then((r) => setEntries(r.data)).catch((e) => setErr((e as Error).message));
-  }, [query]);
+    const call = orgWide ? api.orgAudit(query) : api.auditLog(query);
+    call.then((r) => setEntries(r.data)).catch((e) => setErr((e as Error).message));
+  }, [query, orgWide]);
   useEffect(() => {
     load();
   }, [load]);
@@ -69,9 +74,19 @@ export default function AuditLog() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-navy">Audit Log</h2>
-          <p className="text-sm text-slate-500">Append-only record of changes in this group. Showing the last 24 hours by default — widen the From/To window for more.</p>
+          <p className="text-sm text-slate-500">
+            Append-only record of changes {orgWide ? "across every team in the organization" : "in this team"}.
+            Showing the last 24 hours by default — widen the From/To window for more.
+          </p>
+          {isSuperAdmin && (
+            <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600">
+              <input type="checkbox" checked={orgWide} onChange={(e) => setOrgWide(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-teal focus:ring-teal/30" />
+              All teams (organization-wide)
+            </label>
+          )}
         </div>
-        <a href={api.auditExportUrl(query)} download>
+        <a href={orgWide ? api.orgAuditExportUrl(query) : api.auditExportUrl(query)} download>
           <Button variant="ghost">Export CSV</Button>
         </a>
       </div>
@@ -101,6 +116,7 @@ export default function AuditLog() {
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <SortTh label="When" columnKey="when" sort={sort} onSort={requestSort} className="px-4 py-2 font-semibold" />
+                {orgWide && <th className="px-4 py-2 font-semibold">Team</th>}
                 <SortTh label="Actor" columnKey="actor" sort={sort} onSort={requestSort} className="px-4 py-2 font-semibold" />
                 <SortTh label="Action" columnKey="action" sort={sort} onSort={requestSort} className="px-4 py-2 font-semibold" />
                 <SortTh label="Entity" columnKey="entity" sort={sort} onSort={requestSort} className="px-4 py-2 font-semibold" />
@@ -113,6 +129,7 @@ export default function AuditLog() {
                   <td className="whitespace-nowrap px-4 py-2 text-slate-500">
                     {fmtDateTime(e.ts)}
                   </td>
+                  {orgWide && <td className="px-4 py-2 text-slate-600">{e.team || (e.group_id ? e.group_id.slice(0, 8) : "—")}</td>}
                   <td className="px-4 py-2 text-slate-700">
                     {e.actor || e.actor_email || (e.user_id ? e.user_id.slice(0, 8) : "system")}
                   </td>

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Seed ANALYTICS across the full medallion — BRONZE, SILVER, GOLD — with a
+"""Seed a database across the full medallion — bronze, silver, gold schemas — with a
 comprehensive, scenario-complete demo set for the Data Observability platform.
+Target database/schemas come from the DVP_SEED_* environment variables (no real names in the repo).
 
 WHAT IT COVERS
 --------------
@@ -22,8 +23,8 @@ MEDALLION SEMANTICS
   GOLD     business marts — small daily aggregates / KPIs / 360 tables (one row per day / entity)
 
 CONNECTION (key-pair, same proven path as seed_dwh_bronze.py). Pass creds via env:
-  SF_ACCOUNT   e.g. REDACTED_SF_ACCOUNT
-  SF_USER      e.g. SF_USER
+  SF_ACCOUNT   your Snowflake account locator
+  SF_USER      your Snowflake user
   SF_KEY       path to the PKCS8 private key (.p8)
   SF_KEY_PWD   key passphrase (omit/empty if the key is unencrypted)
   SF_WH        warehouse (default SNOWFLAKE_LEARNING_WH)
@@ -43,8 +44,10 @@ import re
 
 import snowflake.connector as sc
 
-DB = "ANALYTICS"
-BRONZE, SILVER, GOLD = "BRONZE", "SILVER", "GOLD"
+DB = os.environ.get("DVP_SEED_DB", "ANALYTICS")
+BRONZE = os.environ.get("DVP_SEED_BRONZE", "BRONZE")
+SILVER = os.environ.get("DVP_SEED_SILVER", "SILVER")
+GOLD = os.environ.get("DVP_SEED_GOLD", "GOLD")
 DAYS = int(os.environ.get("SEED_DAYS", "15"))
 LAYERS = {s.strip().lower() for s in os.environ.get("SEED_LAYERS", "bronze,silver,gold").split(",")}
 random.seed(42)

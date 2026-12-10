@@ -138,6 +138,55 @@ function RuleRow({
     }
   };
 
+  // --- edit / enable / delete ---
+  const cfg = (rule.config ?? {}) as Record<string, unknown>;
+  const [editing, setEditing] = useState(false);
+  const [sev, setSev] = useState(rule.severity);
+  const [thr, setThr] = useState(cfg.threshold != null ? String(cfg.threshold) : "");
+  const [minV, setMinV] = useState(cfg.min_value != null ? String(cfg.min_value) : "");
+  const [maxV, setMaxV] = useState(cfg.max_value != null ? String(cfg.max_value) : "");
+  const [expr, setExpr] = useState(cfg.expression != null ? String(cfg.expression) : "");
+
+  const saveEdit = async () => {
+    setBusy(true);
+    try {
+      const config: Record<string, unknown> = { ...cfg };
+      if (rule.type === "range") {
+        if (minV !== "") config.min_value = Number(minV); else delete config.min_value;
+        if (maxV !== "") config.max_value = Number(maxV); else delete config.max_value;
+      } else if (thr !== "") {
+        config.threshold = Number(thr);
+      }
+      if (rule.type === "custom_sql" && expr) config.expression = expr;
+      await api.updateRule(monitorId, rule.id, { severity: sev, config });
+      setEditing(false);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setRuleState = async (state: string) => {
+    setBusy(true);
+    try {
+      await api.updateRule(monitorId, rule.id, { state });
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!window.confirm(`Delete rule "${rule.name}"? This can't be undone.`)) return;
+    setBusy(true);
+    try {
+      await api.deleteRule(monitorId, rule.id);
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const latest = rule.latest;
   return (
     <div className="rounded-lg border border-slate-100">
@@ -186,13 +235,19 @@ function RuleRow({
           {points === null ? (
             <Spinner />
           ) : (
-            <TrendChart
-              points={points
-                .filter((p) => p.value != null)
-                .map((p) => ({ ts: p.ts, value: p.value as number }))}
-              color="#0ea5e9"
-              height={160}
-            />
+            <>
+              <div className="mb-1 text-xs text-slate-400">
+                Pass/fail trend — red points are failures{latest?.threshold != null ? "; dashed = threshold" : ""}.
+              </div>
+              <TrendChart
+                points={points
+                  .filter((p) => p.value != null)
+                  .map((p) => ({ ts: p.ts, value: p.value as number, anomaly: !p.passed }))}
+                color="#0ea5e9"
+                height={160}
+                thresholds={latest?.threshold != null ? [{ value: latest.threshold, label: "threshold", color: "#f59e0b" }] : []}
+              />
+            </>
           )}
           <div className="mt-3 flex items-end gap-3">
             <Button onClick={evaluate} disabled={busy}>
@@ -213,6 +268,74 @@ function RuleRow({
               Record
             </Button>
           </div>
+
+          {/* Edit / accept / remove */}
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+            <Button variant="ghost" onClick={() => setEditing((e) => !e)} disabled={busy}>
+              {editing ? "Cancel" : "Edit"}
+            </Button>
+            {rule.state === "suggested" || rule.state === "disabled" ? (
+              <Button variant="ghost" onClick={() => setRuleState("enabled")} disabled={busy}>
+                {rule.state === "suggested" ? "Accept" : "Enable"}
+              </Button>
+            ) : (
+              <Button variant="ghost" onClick={() => setRuleState("disabled")} disabled={busy}>
+                Disable
+              </Button>
+            )}
+            <button
+              onClick={remove}
+              disabled={busy}
+              className="ml-auto text-xs font-medium text-slate-400 hover:text-rose-600 disabled:opacity-50"
+            >
+              Remove rule
+            </button>
+          </div>
+
+          {editing && (
+            <div className="mt-3 space-y-3 rounded-lg bg-slate-50 p-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="w-32">
+                  <Field label="Severity">
+                    <select
+                      value={sev}
+                      onChange={(e) => setSev(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm outline-none focus:border-teal"
+                    >
+                      {["critical", "warning", "info"].map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </Field>
+                </div>
+                {rule.type === "range" ? (
+                  <>
+                    <div className="w-28">
+                      <Field label="Min value"><TextInput type="number" value={minV} onChange={(e) => setMinV(e.target.value)} placeholder="min" /></Field>
+                    </div>
+                    <div className="w-28">
+                      <Field label="Max value"><TextInput type="number" value={maxV} onChange={(e) => setMaxV(e.target.value)} placeholder="max" /></Field>
+                    </div>
+                  </>
+                ) : (
+                  <div className="w-28">
+                    <Field label="Threshold"><TextInput type="number" value={thr} onChange={(e) => setThr(e.target.value)} placeholder="0" /></Field>
+                  </div>
+                )}
+              </div>
+              {rule.type === "custom_sql" && (
+                <Field label="SQL expression">
+                  <textarea
+                    value={expr}
+                    onChange={(e) => setExpr(e.target.value)}
+                    rows={3}
+                    className="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal"
+                  />
+                </Field>
+              )}
+              <Button onClick={saveEdit} disabled={busy}>{busy ? "Saving…" : "Save changes"}</Button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -229,6 +352,7 @@ export function RulesPanel({
   refreshSignal?: number;
 }) {
   const [rules, setRules] = useState<Rule[] | null>(null);
+  const [open, setOpen] = useState(true); // the whole panel is minimizable
   const [adding, setAdding] = useState(false);
   const [genOpen, setGenOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -288,17 +412,26 @@ export function RulesPanel({
 
   return (
     <Card className="p-5">
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-navy">Data Quality Rules</h3>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" onClick={() => { setGenOpen(!genOpen); setAdding(false); }}>
-            {genOpen ? "Close" : "✨ Generate from sample"}
-          </Button>
-          <Button variant={adding ? "ghost" : "primary"} onClick={() => { setAdding(!adding); setGenOpen(false); }}>
-            {adding ? "Close" : "+ Add rule"}
-          </Button>
-        </div>
+      <div className="flex items-center justify-between">
+        <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-2 text-sm font-semibold text-navy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className={`h-4 w-4 text-slate-400 transition-transform ${open ? "rotate-90" : ""}`}>
+            <path d="M9 6l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Data Quality Rules
+          {rules && <span className="text-xs font-normal text-slate-400">({rules.length})</span>}
+        </button>
+        {open && (
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" onClick={() => { setGenOpen(!genOpen); setAdding(false); }}>
+              {genOpen ? "Close" : "✨ Generate from sample"}
+            </Button>
+            <Button variant={adding ? "ghost" : "primary"} onClick={() => { setAdding(!adding); setGenOpen(false); }}>
+              {adding ? "Close" : "+ Add rule"}
+            </Button>
+          </div>
+        )}
       </div>
+      {open && (<div className="mt-3">
 
       {genOpen && (
         <GenerateFromSample monitorId={monitorId} tableRef={tableRef}
@@ -381,6 +514,7 @@ export function RulesPanel({
           ))}
         </div>
       )}
+      </div>)}
     </Card>
   );
 }

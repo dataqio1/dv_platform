@@ -692,6 +692,78 @@ class CompareService:
     # ----------------------------- batch (up to 100 table pairs) -----------------------------
     MAX_BATCH = 100
 
+    def match_tables(
+        self,
+        ctx: TenantContext,
+        *,
+        source: dict,
+        target: dict,
+        overrides: dict | None = None,
+        min_confidence: float = 0.0,
+    ) -> dict:
+        """Propose source→target table pairs for a batch compare across two schemas, by name.
+
+        Lists both schemas from the catalog and pairs tables via the same name-matching cascade
+        used for columns (user-provided override → exact → prefix-strip → abbreviation →
+        suffix/containment). The point is asymmetric sets: an Oracle source with 1000 tables vs a
+        Snowflake target with only the ~100 that were copied — you want to compare the INTERSECTION
+        (the matched tables), not enumerate the 1000. Tables with no counterpart are returned as
+        `source_only`/`target_only` so nothing is hidden (they're simply not compared).
+
+        `overrides` is an explicit {source_table: target_table} map for stragglers the fuzzy pass
+        gets wrong; `min_confidence` drops low-confidence (e.g. suffix) matches if the caller wants
+        exact/near-exact only. Read-only — builds no jobs; the caller submits the chosen pairs via
+        the normal batch path (`table_pairs`)."""
+        from dvp.services.catalog import CatalogService
+        from dvp.testing_engine.column_mapping import map_columns
+
+        ctx.require(Permission.READ)
+        if not source.get("connection_id") or not source.get("schema"):
+            raise ValidationError("source needs connection_id + schema")
+        if not target.get("connection_id") or not target.get("schema"):
+            raise ValidationError("target needs connection_id + schema")
+
+        cat = CatalogService(self.store, self.secrets)
+        src_cat = cat.list_tables(ctx, source["connection_id"], source["schema"], source.get("database"))
+        tgt_cat = cat.list_tables(ctx, target["connection_id"], target["schema"], target.get("database"))
+        src_names = [t["name"] for t in src_cat.get("tables", [])]
+        tgt_names = [t["name"] for t in tgt_cat.get("tables", [])]
+
+        mapping = map_columns(src_names, tgt_names, provided=overrides or None)
+        pairs = [
+            {
+                "source_table": s,
+                "target_table": t,
+                "method": mapping.method.get(s, ""),
+                "confidence": mapping.confidence.get(s, 0.0),
+            }
+            for s, t in mapping.mappings.items()
+            if mapping.confidence.get(s, 0.0) >= min_confidence
+        ]
+        pairs.sort(key=lambda p: (-p["confidence"], p["source_table"]))
+        # Matches dropped by min_confidence fall back to "only" on their side (not silently lost).
+        matched_src = {p["source_table"] for p in pairs}
+        matched_tgt = {p["target_table"] for p in pairs}
+
+        warnings = [*src_cat.get("warnings", []), *tgt_cat.get("warnings", [])]
+        if len(pairs) > self.MAX_BATCH:
+            warnings.append({
+                "code": "batch_limit",
+                "message": f"{len(pairs)} tables matched but a batch runs at most {self.MAX_BATCH}; "
+                           f"only the first {self.MAX_BATCH} (highest confidence) will run.",
+                "details": None,
+            })
+        return {
+            "pairs": pairs,
+            "source_only": sorted(n for n in src_names if n not in matched_src),
+            "target_only": sorted(n for n in tgt_names if n not in matched_tgt),
+            "source_count": len(src_names),
+            "target_count": len(tgt_names),
+            "matched": len(pairs),
+            "max_batch": self.MAX_BATCH,
+            "warnings": warnings,
+        }
+
     def run_batch(
         self,
         ctx: TenantContext,

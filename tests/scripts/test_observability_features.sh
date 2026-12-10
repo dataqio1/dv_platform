@@ -6,7 +6,7 @@
 # port and tears it down; point BASE_URL at an already-running instance to skip that.
 #
 #   tests/scripts/test_observability_features.sh
-#   BASE_URL=http://app.vexdata.io tests/scripts/test_observability_features.sh
+#   BASE_URL=http://app.example.com tests/scripts/test_observability_features.sh
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

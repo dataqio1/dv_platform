@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import type { Connection, Incident, Monitor, MonitorSummary, TableSummary } from "../types";
 import { Button, Card, Chip, Icon, KpiCard, PageTitle, Pill, Tabs, type StatusTone } from "../components/vex";
-import { PILLARS, annotateTables, fmtWhen, tableStanding } from "./MonitorDetail";
+import { SourceIcon } from "../components/SourceIcon";
+import { ScheduledIcon } from "../components/ScheduleControl";
+import { PILLARS, fmtWhen, tableStanding } from "./MonitorDetail";
+import { fmtDateTime } from "../tz";
 
 const SOURCE_LABEL: Record<string, string> = {
   snowflake: "Snowflake",
@@ -27,12 +30,14 @@ type Derived = {
   assets: number;
   passing: number;
   total: number;
+  scans: number;
   lastRun: string | null;
 };
 
 function deriveHealth(monitor: Monitor, tables: TableSummary[] | undefined): Derived {
+  const scans = (tables ?? []).reduce((a, x) => a + (x.scan_count ?? 0), 0);
   if (monitor.status && monitor.status !== "active") {
-    return { tone: "paused", label: "Paused", assets: tables?.length ?? 0, passing: 0, total: 0, lastRun: monitor.last_run_at ?? null };
+    return { tone: "paused", label: "Paused", assets: tables?.length ?? 0, passing: 0, total: 0, scans, lastRun: monitor.last_run_at ?? null };
   }
   const t = tables ?? [];
   let broken = false;
@@ -46,15 +51,26 @@ function deriveHealth(monitor: Monitor, tables: TableSummary[] | undefined): Der
   }
   const total = t.length * PILLARS.length;
   const lastRun = t.map((x) => x.last_scanned).filter(Boolean).sort().slice(-1)[0] ?? monitor.last_run_at ?? null;
-  if (broken) return { tone: "attention", label: "Needs attention", assets: t.length, passing, total, lastRun };
-  if (setup) return { tone: "learning", label: "Learning", assets: t.length, passing, total, lastRun };
-  return { tone: "healthy", label: "Healthy", assets: t.length, passing, total, lastRun };
+  if (broken) return { tone: "attention", label: "Needs attention", assets: t.length, passing, total, scans, lastRun };
+  if (setup) return { tone: "learning", label: "Learning", assets: t.length, passing, total, scans, lastRun };
+  return { tone: "healthy", label: "Healthy", assets: t.length, passing, total, scans, lastRun };
 }
 
 type Filter = "all" | StatusTone;
 
 export default function Monitors() {
   const nav = useNavigate();
+  const location = useLocation();
+  // Monitors whose first scan is still running — seeded by the just-created monitor (Create flow
+  // navigates here with its id), shown as "Processing…" and polled until the scan lands.
+  const [scanning, setScanning] = useState<Set<string>>(() => {
+    const id = (location.state as { scanningMonitorId?: string } | null)?.scanningMonitorId;
+    return new Set(id ? [id] : []);
+  });
+  // Monitors with an in-flight run RIGHT NOW (from the server's active-run markers) — so a scan
+  // started anywhere (not just via the Create flow) shows "Processing…" instead of a half-scanned
+  // "Needs attention".
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
   const [summary, setSummary] = useState<MonitorSummary | null>(null);
   const [monitors, setMonitors] = useState<Monitor[] | null>(null);
   const [tablesBy, setTablesBy] = useState<Record<string, TableSummary[]>>({});
@@ -64,8 +80,8 @@ export default function Monitors() {
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
 
-  const load = () => {
-    setReady(false);
+  const load = (silent = false) => {
+    if (!silent) setReady(false);
     api.monitorsSummary().then((r) => setSummary(r.data)).catch(() => setSummary(null));
     api.listConnections().then((r) => setConns(Object.fromEntries(r.data.map((c) => [c.id, c])))).catch(() => undefined);
     api.listIncidents(true).then((r) => setIncidents(r.data)).catch(() => setIncidents([]));
@@ -75,7 +91,7 @@ export default function Monitors() {
         r.data.map(async (m) => {
           try {
             const t = await api.listTables(m.id);
-            return [m.id, await annotateTables(m.id, t.data)] as const;
+            return [m.id, t.data] as const;  // notes come inline from the server now
           } catch {
             return [m.id, [] as TableSummary[]] as const;
           }
@@ -86,6 +102,45 @@ export default function Monitors() {
     }).catch(() => setMonitors([]));
   };
   useEffect(load, []);
+
+  // Light, always-on poll for in-flight runs (cheap query; returns [] when idle). A scan started
+  // anywhere — the Create flow, "Check now", a schedule — flips its row to "Processing…" within a
+  // few seconds, independent of how we got here or any nav state. This is the reliable signal; the
+  // Create flow's nav-seed just avoids the first few seconds of lag.
+  useEffect(() => {
+    const tick = () => api.activeMonitorRuns()
+      .then((r) => setRunningIds(new Set(r.data.filter((o) => o.status === "running").map((o) => o.monitor_id))))
+      .catch(() => undefined);
+    tick();
+    const iv = setInterval(tick, 4000);
+    return () => clearInterval(iv);
+  }, []);
+
+  // While a scan is running, refresh the list too so a monitor flips from "Processing…" to its real
+  // status when it lands. Driven by the server's `running` flag (authoritative), plus the nav-seed
+  // and the active-runs poll as belt-and-suspenders.
+  const isScanning =
+    scanning.size > 0 || runningIds.size > 0 || !!monitors?.some((m) => m.running);
+  useEffect(() => {
+    if (!isScanning) return;
+    const iv = setInterval(() => load(true), 3000);  // silent refresh — no loading flicker
+    const stop = setTimeout(() => setScanning(new Set()), 90_000);
+    return () => { clearInterval(iv); clearTimeout(stop); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isScanning]);
+  // Clear a monitor's "Processing…" badge once its first scan has landed (a last-run timestamp).
+  useEffect(() => {
+    if (!isScanning || !ready) return;
+    setScanning((prev) => {
+      const next = new Set(prev);
+      for (const id of prev) {
+        const mm = monitors?.find((x) => x.id === id);
+        if (mm && deriveHealth(mm, tablesBy[id] ?? []).lastRun) next.delete(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [monitors, tablesBy, ready]);
 
   const openByMonitor = useMemo(() => {
     const m: Record<string, number> = {};
@@ -101,6 +156,7 @@ export default function Monitors() {
         m,
         d,
         source: sourceLabel(conn?.source_type),
+        sourceType: conn?.source_type,
         schema: m.scope?.schema ?? (m.scope?.database ?? "—"),
         open: openByMonitor[m.id] ?? 0,
         owner: m.source_system || m.layer || "—",
@@ -124,7 +180,7 @@ export default function Monitors() {
   });
 
   // Column sort. Click a header to sort; click again to flip direction.
-  type SortKey = "name" | "status" | "source" | "schema" | "assets" | "passing" | "incidents" | "lastrun" | "created" | "owner";
+  type SortKey = "name" | "status" | "source" | "schema" | "assets" | "scans" | "passing" | "incidents" | "lastrun" | "created" | "owner";
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const toggleSort = (key: SortKey) =>
     setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: 1 }));
@@ -135,6 +191,7 @@ export default function Monitors() {
       case "source": return r.source.toLowerCase();
       case "schema": return (r.schema || "").toLowerCase();
       case "assets": return r.d.assets;
+      case "scans": return r.d.scans;
       case "passing": return r.d.total ? r.d.passing / r.d.total : -1;
       case "incidents": return r.open;
       case "lastrun": return r.d.lastRun || "";
@@ -178,7 +235,7 @@ export default function Monitors() {
       </div>
 
       <Tabs
-        tabs={[{ key: "monitors", label: "Monitors" }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
+        tabs={[{ key: "monitors", label: "Monitors", count: kTotal }, { key: "incidents", label: "Incidents", count: summary?.incidents.active_total }]}
         active="monitors"
         onChange={(k) => k === "incidents" && nav("/incidents")}
       />
@@ -211,8 +268,8 @@ export default function Monitors() {
         </div>
       </div>
 
-      <Card className="overflow-hidden">
-        <table className="w-full text-sm">
+      <Card className="overflow-x-auto">
+        <table className="w-full min-w-[920px] text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50/60 text-left text-[11px] uppercase tracking-wide text-slate-400">
               {([
@@ -221,6 +278,7 @@ export default function Monitors() {
                 ["source", "Source", ""],
                 ["schema", "Schema", ""],
                 ["assets", "Assets", "text-right"],
+                ["scans", "Scans", "text-right"],
                 ["passing", "Passing", "text-right"],
                 ["incidents", "Incidents", ""],
                 ["lastrun", "Last run", ""],
@@ -241,24 +299,44 @@ export default function Monitors() {
           </thead>
           <tbody>
             {monitors === null ? (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">Loading…</td></tr>
+              <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">Loading…</td></tr>
             ) : sorted.length === 0 ? (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No monitors match.</td></tr>
+              <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-400">No monitors match.</td></tr>
             ) : (
-              sorted.map(({ m, d, source, schema, open, owner }) => (
+              sorted.map(({ m, d, source, sourceType, schema, open, owner }) => (
                 <tr
                   key={m.id}
                   onClick={() => nav(`/observability/${m.id}`)}
                   className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50/70"
                 >
                   <td className="px-4 py-3">
-                    <div className="font-semibold text-navy">{m.name}</div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-navy">{m.name}</span>
+                      <ScheduledIcon cron={m.schedule_cron} nextRun={m.next_run ?? null} />
+                    </div>
                     <div className="text-xs text-slate-400">{d.assets} {d.assets === 1 ? "asset" : "assets"}</div>
                   </td>
-                  <td className="px-4 py-3"><Pill tone={d.tone}>{d.label}</Pill></td>
-                  <td className="px-4 py-3 text-slate-600">{source}</td>
+                  <td className="px-4 py-3">
+                    {m.running || scanning.has(m.id) || runningIds.has(m.id) ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-teal/10 px-2 py-0.5 text-xs font-medium text-teal-700 ring-1 ring-teal/20">
+                        <span className="h-3 w-3 animate-spin rounded-full border-2 border-teal-300 border-t-teal-600" />
+                        Processing…
+                      </span>
+                    ) : (
+                      <Pill tone={d.tone}>{d.label}</Pill>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <SourceIcon type={sourceType} className="h-4 w-4 shrink-0" />
+                      {source}
+                    </span>
+                  </td>
                   <td className="px-4 py-3 text-slate-600">{schema}</td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600">{d.assets}</td>
+                  <td className="px-4 py-3 text-right tabular-nums text-slate-600">
+                    {d.scans > 0 ? d.scans.toLocaleString() : <span className="text-slate-300">—</span>}
+                  </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     {d.total > 0 ? (
                       <span className={d.passing < d.total ? "text-amber-600" : "text-slate-600"}>{d.passing}/{d.total}</span>
@@ -274,7 +352,14 @@ export default function Monitors() {
                     )}
                   </td>
                   <td className="px-4 py-3 text-slate-500">{fmtWhen(d.lastRun)}</td>
-                  <td className="px-4 py-3 text-slate-500">{fmtWhen(m.created_at ?? null)}</td>
+                  <td className="px-4 py-3 text-slate-500">
+                    <span title={m.created_at ? fmtDateTime(m.created_at) : undefined}>
+                      {fmtWhen(m.created_at ?? null)}
+                    </span>
+                    {m.created_by_name && (
+                      <div className="text-xs text-slate-400">by {m.created_by_name}</div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-slate-500">{owner}</td>
                 </tr>
               ))

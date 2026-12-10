@@ -18,6 +18,7 @@ import {
 import { Combobox, TablePicker } from "../components/Combobox";
 import { TableLoadConfigRow, BulkApplyPanel, patternToLoadType, type PatternSpecs } from "../components/TableLoadConfig";
 import { LoadTypeDetectionTable } from "../components/LoadTypeDetectionTable";
+import { SourceIcon, sourceLabel as sourceTypeLabel } from "../components/SourceIcon";
 
 type CatalogTable = { name: string; type: string };
 const STEPS = ["Select data", "Configure checks", "Review"];
@@ -79,8 +80,13 @@ export default function CreateMonitor() {
   const [bulkCfg, setBulkCfg] = useState<TableLoadConfig>({ load_pattern: "unknown" });
 
   // ETL metadata-column convention (the "first step" — declare the audit columns once).
-  const [presets, setPresets] = useState<Record<string, { label: string; roles: Record<string, string> }>>({});
+  const [presets, setPresets] = useState<
+    Record<string, { label: string; roles: Record<string, string>; freshness?: { source?: string | null; sql?: string | null; begin_column?: string | null; end_column?: string | null } | null }>
+  >({});
   const [metadataPreset, setMetadataPreset] = useState("");
+  // Custom control-table freshness SQL (monitor-level). Shown when the selected ETL tool declares a
+  // freshness block; <table_name> is substituted per table (a trailing _VW is trimmed).
+  const [freshnessSql, setFreshnessSql] = useState("");
 
   // Auto-create suggested DQ rules on create, from a sample of each table's last batch.
   const [genRules, setGenRules] = useState(true);
@@ -103,13 +109,17 @@ export default function CreateMonitor() {
     // The ETL-tool dropdown draws from the full convention library — shipped `sys:` presets AND
     // admin-defined custom ETL tools (Admin → ETL Tools), keyed by convention id.
     api.listMetadataConventions()
-      .then((r) =>
+      .then((r) => {
         setPresets(
           Object.fromEntries(
-            r.data.map((c) => [c.id, { label: c.system ? c.name : `${c.name} · custom`, roles: c.roles }]),
+            r.data.map((c) => [c.id, { label: c.system ? c.name : `${c.name} · custom`, roles: c.roles, freshness: c.freshness }]),
           ),
-        ),
-      )
+        );
+        // Default to the (first) custom ETL tool when creating a new monitor, so the user's own tool
+        // is pre-selected instead of "none". Edit mode seeds from the monitor instead.
+        const firstCustom = r.data.find((c) => !c.system);
+        if (firstCustom && !editMode) setMetadataPreset((cur) => cur || firstCustom.id);
+      })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -126,6 +136,8 @@ export default function CreateMonitor() {
       setTables(m.scope?.tables ?? []);
       setLookbackDays(m.lookback_days ?? 30);
       if (m.metadata_convention_ids?.[0]) setMetadataPreset(m.metadata_convention_ids[0]);
+      const freshCfg = (m.alert_policy as { freshness?: { sql?: string } } | undefined)?.freshness;
+      if (freshCfg?.sql) setFreshnessSql(freshCfg.sql);
       setChecks({
         ...alertPolicyToChecks(m.alert_policy as unknown as Record<string, unknown>),
         schedule: cronToSchedule(m.schedule_cron),
@@ -212,25 +224,31 @@ export default function CreateMonitor() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables]);
 
+  // Every per-table load-config field auto-detect can fill — so the selected ETL tool's declared
+  // columns (batch_id, SCD2 dates, etc.) all flow through, not just a hand-picked subset.
+  const DETECT_FIELDS = [
+    "watermark_column", "watermark_type", "changed_at_column", "effective_from_column",
+    "effective_to_column", "current_flag_column", "partition_column", "batch_id_column",
+    "business_key", "active_mode", "high_date_value", "open_end_is_null", "current_flag_value",
+    "freshness_sla_seconds",
+  ] as const;
+
   const autoDetect = async (t: string) => {
     setDetecting((m) => ({ ...m, [t]: true }));
     try {
       const cols = await fetchCols(t);
-      const r = await api.classifyPattern(cols.map((c) => ({ name: c.name, data_type: c.data_type })));
+      // Pass the selected ETL tool's role→column map so detection resolves its declared columns
+      // convention-first (e.g. batch_id → INGEST_BATCH_ID), on every table that has them.
+      const convRoles = metadataPreset ? presets[metadataPreset]?.roles : undefined;
+      const r = await api.classifyPattern(
+        cols.map((c) => ({ name: c.name, data_type: c.data_type })), null, convRoles,
+      );
       const d = r.data as Record<string, unknown>;
-      setConfigs((prev) => ({
-        ...prev,
-        [t]: {
-          load_pattern: (d.load_pattern as string) ?? "unknown",
-          watermark_column: d.watermark_column as string | undefined,
-          watermark_type: d.watermark_type as string | undefined,
-          changed_at_column: d.changed_at_column as string | undefined,
-          effective_from_column: d.effective_from_column as string | undefined,
-          current_flag_column: d.current_flag_column as string | undefined,
-          partition_column: d.partition_column as string | undefined,
-          freshness_sla_seconds: (d.freshness_sla_seconds as number | undefined) ?? null,
-        },
-      }));
+      const next: TableLoadConfig = { load_pattern: (d.load_pattern as string) ?? "unknown" };
+      for (const k of DETECT_FIELDS) {
+        if (d[k] !== undefined && d[k] !== null && d[k] !== "") (next as unknown as Record<string, unknown>)[k] = d[k];
+      }
+      setConfigs((prev) => ({ ...prev, [t]: next }));
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -303,6 +321,20 @@ export default function CreateMonitor() {
       const commonWm = wmCols.size === 1 ? [...wmCols][0]! : null;
       const commonWmType = commonWm ? tables.map((t) => configs[t]?.watermark_type).find(Boolean) ?? "timestamp" : null;
 
+      // Custom control-table freshness: attach the monitor-level SQL (+ the tool's begin/end column
+      // names) so the runner reads the load time from the control table instead of the table itself.
+      const alertPolicy = checksToAlertPolicy(checks) as Record<string, unknown>;
+      const toolFresh = metadataPreset ? presets[metadataPreset]?.freshness : null;
+      if (toolFresh && freshnessSql.trim()) {
+        alertPolicy.freshness = {
+          ...(alertPolicy.freshness as Record<string, unknown> | undefined),
+          source: "custom_sql",
+          sql: freshnessSql.trim(),
+          begin_column: toolFresh.begin_column ?? null,
+          end_column: toolFresh.end_column ?? null,
+        };
+      }
+
       const mon = await api.createMonitor({
         connection_id: connectionId,
         name,
@@ -312,7 +344,7 @@ export default function CreateMonitor() {
         load_type: monitorLoadType(),
         lookback_days: lookbackDays,
         schedule_cron: checksToCron(checks),
-        alert_policy: checksToAlertPolicy(checks),
+        alert_policy: alertPolicy as never,
         metadata_columns: metadataPreset && presets[metadataPreset]
           ? { preset: metadataPreset, roles: presets[metadataPreset].roles }
           : undefined,
@@ -360,9 +392,10 @@ export default function CreateMonitor() {
       }
 
       // Kick off an initial scan so the dashboard shows the monitor working, then land on the
-      // observability list (fire-and-forget — the list reflects status as the scan completes).
+      // observability list, which shows this monitor as "Processing…" and polls until the scan
+      // lands (fire-and-forget — the backend run is synchronous on its own request).
       api.runMonitor(mon.data.id).catch(() => undefined);
-      nav("/observability");
+      nav("/observability", { state: { scanningMonitorId: mon.data.id } });
     } catch (e) {
       setErr((e as Error).message);
       setBusy(false);
@@ -371,12 +404,12 @@ export default function CreateMonitor() {
 
   if (connections === null || !editLoaded) return <Spinner />;
 
-  const sourceLabel = selected ? `${selected.name} · ${selected.source_type}` : "—";
+  const sourceLabel = selected ? `${selected.name} · ${sourceTypeLabel(selected.source_type)}` : "—";
   const contextCard = (
     <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
       <div className="flex items-center gap-3">
         <span className="grid h-9 w-9 place-items-center rounded-lg bg-teal/10 text-teal-600">
-          <Icon name="observability" className="h-5 w-5" />
+          {selected ? <SourceIcon type={selected.source_type} className="h-5 w-5" /> : <Icon name="observability" className="h-5 w-5" />}
         </span>
         <div>
           <div className="font-semibold text-navy">{name}</div>
@@ -441,7 +474,7 @@ export default function CreateMonitor() {
               <Field label="Connection">
                 <Combobox value={connectionId} onChange={setConnectionId} allowCustom={false}
                   placeholder={connections.length === 0 ? "No connections — add one first" : "Select a connection…"}
-                  options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }))} />
+                  options={connections.map((c) => ({ value: c.id, label: `${c.name} (${sourceTypeLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }))} />
               </Field>
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -480,6 +513,40 @@ export default function CreateMonitor() {
                   Roles:{" "}
                   {Object.entries(presets[metadataPreset].roles).map(([r, c]) => `${r} → ${c}`).join(" · ") || "—"}
                 </p>
+              )}
+              {metadataPreset && presets[metadataPreset]?.freshness?.sql && (
+                <div className="rounded-lg border border-cyan-100 bg-cyan-50/40 p-3 text-xs text-slate-600">
+                  <div className="font-semibold text-navy">Freshness from a control table</div>
+                  <p className="mt-1 text-slate-500">
+                    This ETL tool reads load times from a
+                    {presets[metadataPreset].freshness?.source === "batch_control" ? " batch-control" : " control"} table —
+                    the query and columns are defined in the tool's YAML, so there's nothing to set here.
+                    Freshness (last load) and the load cadence are derived automatically from the batch history.
+                  </p>
+                </div>
+              )}
+              {metadataPreset && presets[metadataPreset]?.freshness && !presets[metadataPreset]?.freshness?.sql && (
+                <div className="rounded-lg border border-cyan-100 bg-cyan-50/40 p-3">
+                  <div className="text-xs font-semibold text-navy">Freshness from a control table</div>
+                  <p className="mt-1 text-xs text-slate-500">
+                    This tool records load times in a separate control table
+                    {presets[metadataPreset].freshness?.end_column ? (
+                      <> (end <b>{presets[metadataPreset].freshness?.end_column}</b>
+                        {presets[metadataPreset].freshness?.begin_column ? <>, begin <b>{presets[metadataPreset].freshness?.begin_column}</b></> : null})</>
+                    ) : null}
+                    . Write a query returning the latest row for a table — put <code className="rounded bg-slate-100 px-1">{"<table_name>"}</code> where the
+                    name goes (a trailing <code className="rounded bg-slate-100 px-1">_VW</code> is trimmed, so a view <code className="rounded bg-slate-100 px-1">CLAIMS_VW</code> looks up <code className="rounded bg-slate-100 px-1">CLAIMS</code>).
+                  </p>
+                  <textarea
+                    value={freshnessSql}
+                    onChange={(e) => setFreshnessSql(e.target.value)}
+                    rows={4}
+                    spellCheck={false}
+                    placeholder={`SELECT ${presets[metadataPreset].freshness?.begin_column ?? "BEGIN_TS"}, ${presets[metadataPreset].freshness?.end_column ?? "END_TS"}\nFROM ETL_META.AUDIT.LOAD_CONTROL\nWHERE TABLE_NAME = '<table_name>'\nORDER BY ${presets[metadataPreset].freshness?.end_column ?? "END_TS"} DESC LIMIT 1`}
+                    className="mt-2 w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs outline-none focus:border-teal"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">Optional — leave blank to use the table's own timestamp / auto freshness.</p>
+                </div>
               )}
             </Card>
           )}

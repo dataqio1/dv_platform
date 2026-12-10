@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     LargeBinary,
     Numeric,
@@ -198,6 +199,14 @@ class DQRule(Base, TenantMixin, TimestampMixin):
 # ----------------------------- runs, results, incidents -----------------------------
 class MonitorRun(Base, TenantMixin, TimestampMixin):
     __tablename__ = "monitor_run"
+    # Latest-run-per-table lookups (freshness/schema gaps, table list) filter by
+    # (group_id, monitor_id, table_ref) and order by started_at — one index covers it.
+    __table_args__ = (
+        Index(
+            "ix_monrun_grp_mon_table_started",
+            "group_id", "monitor_id", "table_ref", "started_at",
+        ),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     monitor_id: Mapped[str] = mapped_column(ForeignKey("monitor.id"), index=True)
     table_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -232,6 +241,12 @@ class RuleResult(Base, TimestampMixin):
 
 class Metric(Base, TenantMixin):
     __tablename__ = "metric"
+    # The hot read path (pillar status, latest metrics, history) filters by
+    # (group_id, table_ref, name) and orders by ts. Without this composite index every
+    # read was a group-wide scan — the dominant cost when loading a many-table monitor.
+    __table_args__ = (
+        Index("ix_metric_grp_table_name_ts", "group_id", "table_ref", "name", "ts"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     table_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -501,6 +516,9 @@ class MetadataConvention(Base, TenantMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128))
     roles: Mapped[dict] = mapped_column(JSON, default=dict)  # {role: column}
     scd2: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # optional active-definition knobs
+    # Optional control-table freshness: names the begin/end timestamp columns this tool writes to a
+    # separate load-control table (the SQL to read it is supplied per monitor). {begin_column, end_column}.
+    freshness: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
 
@@ -570,7 +588,15 @@ class Integration(Base, TenantMixin, TimestampMixin):
 
 class NotificationRoute(Base, TenantMixin, TimestampMixin):
     """Routing rule: when `event` fires at >= `min_severity`, deliver via `integration_id`.
-    Per-tenant, so each group routes its own events to its own channels."""
+    Per-tenant, so each group routes its own events to its own channels.
+
+    Optional narrowing (all default to "match everything", so existing routes are unchanged):
+      - `monitor_id`  — only incidents from this monitor (null = any monitor in the group).
+      - `dimensions`  — only these pillars, e.g. ["freshness", "volume"] (empty = any dimension).
+      - `quiet_hours` — suppress delivery during a daily window, e.g.
+        {"start": "22:00", "end": "06:00", "tz": "America/New_York", "days": [0,1,2,3,4]}.
+        `days` are weekday ints (Mon=0); omit for every day. Suppressed sends are recorded as a
+        NotificationDelivery with status "suppressed" (never silently dropped)."""
 
     __tablename__ = "notification_route"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -578,6 +604,9 @@ class NotificationRoute(Base, TenantMixin, TimestampMixin):
     min_severity: Mapped[str] = mapped_column(String(20), default="warning")  # critical|warning|info
     integration_id: Mapped[str] = mapped_column(ForeignKey("integration.id"), index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    monitor_id: Mapped[str | None] = mapped_column(ForeignKey("monitor.id"), index=True, nullable=True)
+    dimensions: Mapped[list] = mapped_column(JSON, default=list)   # [] = all pillars
+    quiet_hours: Mapped[dict] = mapped_column(JSON, default=dict)  # {} = always on
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # provider-specific mapping (future)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 
@@ -668,6 +697,21 @@ class OrgSetting(Base, TenantMixin, TimestampMixin):
     __table_args__ = (UniqueConstraint("group_id", "key", name="uq_org_setting_group_key"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     key: Mapped[str] = mapped_column(String(64), index=True)  # organization|auth|governance
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+
+
+class OrgPolicy(Base, TimestampMixin):
+    """Enterprise-wide policy set by the ORG (super) admin — applies to every team in the org.
+    Keyed by (org_id, key), so it's set once for the whole organization, unlike the per-team
+    OrgSetting. Used for org-wide user authentication (SSO/MFA/session) and org identity. Writes
+    require MANAGE_ORG. Secrets are never stored here (only secret_ref pointers)."""
+
+    __tablename__ = "org_policy"
+    __table_args__ = (UniqueConstraint("org_id", "key", name="uq_org_policy_org_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    org_id: Mapped[str] = mapped_column(String(36), index=True)
+    key: Mapped[str] = mapped_column(String(64), index=True)  # auth | identity
     value: Mapped[dict] = mapped_column(JSON, default=dict)
     updated_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
 

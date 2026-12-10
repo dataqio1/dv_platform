@@ -47,8 +47,15 @@ def generate_rules(profile: TableProfile, level: int, *, null_margin: float = 0.
             RuleType.ROW_COUNT, name="row_count_positive", config={"min_rows": 1}, confidence=0.99
         )
     )
+    # `not_null` is a STRICT rule (zero nulls tolerated). The profile is built from a SAMPLE, so a
+    # 0-null sample does NOT prove the full column is never-null — asserting not_null on an ordinary
+    # column would false-positive the instant the full/future data holds a single null. Only assert
+    # it where non-null is structurally expected: key columns (unique identifiers). Every other
+    # column instead gets a TOLERANT null_rate rule at Level 2, calibrated so the observed baseline
+    # passes. This keeps us from shipping a wrong DQ rule.
+    key_cols = set(profile.detected_key)
     for col in profile.columns:
-        if col.null_rate == 0.0:
+        if col.null_rate == 0.0 and (col.is_key_candidate or col.name in key_cols):
             specs.append(
                 _spec(
                     RuleType.NOT_NULL,
@@ -72,8 +79,15 @@ def generate_rules(profile: TableProfile, level: int, *, null_margin: float = 0.
 
     # ---- Level 2: Standard ----
     for col in profile.columns:
-        if 0.0 < col.null_rate < 1.0:
-            threshold = round(min(1.0, col.null_rate + null_margin), 4)
+        # null_rate — calibrated so the observed baseline PASSES (the recent history is treated as
+        # "good" unless a human says otherwise). The rate comes from a sample, so widen generously:
+        # allow the observed rate plus the LARGER of an absolute margin and 50% relative headroom.
+        # A 0-null (non-key) column still gets a small tolerant ceiling, so a rare future null does
+        # not flag while a genuine surge in nulls does. Key columns already got a strict not_null at
+        # Level 1, so they are skipped here (exactly one null-related rule per column).
+        is_key = col.is_key_candidate or col.name in key_cols
+        if col.null_rate < 1.0 and not is_key:
+            threshold = round(min(1.0, col.null_rate + max(null_margin, col.null_rate * 0.5)), 4)
             specs.append(
                 _spec(
                     RuleType.NULL_RATE,
@@ -83,16 +97,11 @@ def generate_rules(profile: TableProfile, level: int, *, null_margin: float = 0.
                     confidence=0.7,
                 )
             )
-        if col.data_type == "NUMERIC" and col.min_value is not None and col.max_value is not None:
-            specs.append(
-                _spec(
-                    RuleType.RANGE,
-                    name=f"range__{col.name}",
-                    columns=[col.name],
-                    config={"min_value": col.min_value, "max_value": col.max_value},
-                    confidence=0.6,
-                )
-            )
+        # NOTE: no auto `range` rule. A min/max learned from a sample is almost guaranteed to
+        # false-positive on the full/future data — a sample never captures the true extremes, so the
+        # bounds are too tight and normal values fall outside. That is a WRONG DQ rule. A numeric
+        # range is a business constraint; the user adds it explicitly from the rules panel when they
+        # have a real bound (e.g. age 0-120, pct 0-100).
     if profile.detected_key:
         specs.append(
             _spec(

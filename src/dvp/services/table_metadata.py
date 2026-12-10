@@ -33,9 +33,15 @@ _DEFAULT_HIGH_DATE = "9999-12-31"
 
 # ETL metadata-column roles, tool-agnostic. Every pipeline stamps some subset into every table;
 # names differ, roles don't. Declared once per connection/monitor and projected onto each table.
+# `surrogate_key`, `version` and `business_key` complete the CDC Type-2 (SCD2) set stamped by custom
+# ETL tools. They're advisory convention metadata (carried in the convention's roles map) and are not
+# projected onto a TableMetadata column (absent from _ROLE_TO_FIELD), so no schema change is needed.
+# (The authoritative, possibly-composite business key still lives in TableMetadata.business_key; the
+# role just lets a tool declare its single business-key column in the convention.)
 METADATA_ROLES = (
     "loaded_at", "updated_at", "created_at", "batch_id", "source_system", "job_run_id",
     "soft_delete_flag", "record_hash", "effective_from", "effective_to", "current_flag",
+    "surrogate_key", "version", "business_key",
 )
 
 # Shipped presets: tool → role→column map (+ optional scd2 config). `custom`/`auto` are handled in
@@ -91,6 +97,39 @@ def metadata_presets() -> dict:
     return {"roles": list(METADATA_ROLES), "presets": METADATA_PRESETS}
 
 
+def scd2_day_expr(dialect: str, col: str) -> str:
+    """SQL that truncates a timestamp/date column to a calendar day, per dialect — for grouping an
+    SCD2 effective_from/effective_to into daily buckets when backfilling volume history."""
+    d = (dialect or "").lower()
+    q = f'"{col}"'
+    if d == "oracle":
+        return f"TRUNC({q})"
+    if d == "snowflake":
+        return f"CAST({q} AS DATE)"
+    return f"DATE({q})"  # sqlite / local / default
+
+
+def scd2_today_expr(dialect: str) -> str:
+    """SQL for 'today' (date, no time) per dialect — used by the going-forward 'rows/day' metric."""
+    d = (dialect or "").lower()
+    if d == "oracle":
+        return "TRUNC(SYSDATE)"
+    if d == "snowflake":
+        return "CURRENT_DATE"
+    return "DATE('now')"  # sqlite / local / default
+
+
+def scd2_date_lit(dialect: str, iso: str) -> str:
+    """A date literal that compares safely against a DATE/TIMESTAMP column per dialect. Oracle (and
+    Snowflake) need an ANSI `DATE '…'` literal — a bare 'YYYY-MM-DD' string relies on NLS implicit
+    conversion and can error on Oracle. SQLite has no DATE-literal keyword, so an ISO string is used
+    (it compares correctly lexicographically)."""
+    d = (dialect or "").lower()
+    if d in ("oracle", "snowflake"):
+        return f"DATE '{iso}'"
+    return f"'{iso}'"  # sqlite / local / default
+
+
 def _sql_lit(v: object) -> str:
     if v is None:
         return "NULL"
@@ -131,6 +170,58 @@ def scd2_active_predicate(meta: dict) -> str | None:
     if soft:
         pred = f'{pred} AND ("{soft}" IS NULL OR "{soft}" = 0)'
     return pred
+
+
+# Below this many rows the single-effective-from signal is meaningless (one row trivially has one
+# distinct value), so the data probe defers to the schema-level verdict.
+SCD2_PROBE_MIN_ROWS = 2
+
+
+def build_scd2_probe_sql(table_sql: str, suggested_metadata: dict) -> str | None:
+    """Build ONE cheap aggregate that tells a genuine SCD2 table from a truncate-&-load table that
+    merely REUSES the SCD2 columns. Versioned history has MANY distinct effective-from values and
+    some *superseded* (closed) rows; a single full reload stamps every row with ONE effective-from
+    value and leaves them all open. Returns ``SELECT COUNT(*), COUNT(DISTINCT eff_from) [, closed]
+    FROM table`` (values read positionally so dialect alias-casing is irrelevant), or None when
+    there is no effective-from column to key on. Pure — no I/O."""
+    sm = suggested_metadata or {}
+    eff_from = sm.get("effective_from_column")
+    if not eff_from:
+        return None
+    q = eff_from.replace('"', '""')
+    cols = ["COUNT(*)", f'COUNT(DISTINCT "{q}")']
+    # If the SCD2 "active" definition is expressible, also count superseded (closed) rows — a strong
+    # confirming signal (a single reload supersedes nothing).
+    meta = {
+        "effective_to_column": sm.get("effective_to_column"),
+        "current_flag_column": sm.get("current_flag_column"),
+        "config": {"scd2": {k: sm[k] for k in _SCD2_CONFIG_KEYS if sm.get(k) is not None}},
+    }
+    active = scd2_active_predicate(meta)
+    if active:
+        cols.append(f"SUM(CASE WHEN NOT ({active}) THEN 1 ELSE 0 END)")
+    return f"SELECT {', '.join(cols)} FROM {table_sql}"
+
+
+def scd2_probe_verdict(
+    rows: int, distinct_effective_from: int, superseded: int | None, *, min_rows: int = SCD2_PROBE_MIN_ROWS
+) -> tuple[str, str]:
+    """Decide a load type from the probe aggregates (pure). Returns (load_pattern, human reason).
+    A table with >=1 effective-from date and (when known) some superseded rows is genuine `scd2`;
+    one with a single effective-from value and nothing superseded is a `full_snapshot` (truncate &
+    reload) wearing SCD2 columns. Too few rows → keep `scd2` (not enough data to judge)."""
+    if rows < min_rows:
+        return "scd2", f"only {rows} row(s) — too few to judge from data; kept the schema verdict"
+    nothing_superseded = superseded == 0 if superseded is not None else True
+    closed_note = "" if superseded is None else (
+        " and none are superseded" if superseded == 0 else f" with {superseded} superseded row(s)")
+    if distinct_effective_from <= 1 and nothing_superseded:
+        return "full_snapshot", (
+            f"all {rows} rows share a single effective-from value{closed_note} — a single load, "
+            "not versioned history (truncate & reload)")
+    return "scd2", (
+        f"{distinct_effective_from} distinct effective-from values{closed_note} — genuine "
+        "versioned history")
 
 
 def project_convention(convention: dict | None, columns: list[dict]) -> dict:
@@ -637,6 +728,21 @@ class TableMetadataService:
 
 # ----------------------------- auto-classifier (fallback) -----------------------------
 def classify_pattern(
+    columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
+) -> dict:
+    """Propose a load pattern from a column profile (see `_classify_heuristic`), then overlay the
+    convention's declared columns. A convention is an authoritative declaration ("this tool always
+    stamps these columns"), so every role it maps whose column EXISTS in this table is surfaced —
+    regardless of the detected pattern. This fills gaps only (e.g. batch_id on a full_snapshot or
+    reference table), leaving heuristic-resolved fields and their paired types intact."""
+    result = _classify_heuristic(columns, row_count, convention=convention)
+    if convention:
+        for field, col in project_convention(convention, columns)["fields"].items():
+            result.setdefault(field, col)
+    return result
+
+
+def _classify_heuristic(
     columns: list[dict], row_count: int | None = None, *, convention: dict | None = None
 ) -> dict:
     """Heuristically propose a load pattern from a column profile. Name-tolerant (substring/suffix)

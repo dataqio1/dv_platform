@@ -31,7 +31,7 @@ freshness (newest file's modified time / S3 `LastModified`) with per-monitor war
 
 ## S3 location
 
-Everything is mirrored under **`s3://example-bucket/observability/`** (us-east-1):
+Everything is mirrored under **`s3://<your-bucket>/observability/`** (set `DVP_S3_BUCKET`):
 
 ```
 observability/
@@ -56,7 +56,7 @@ PYTHONPATH=src .venv/bin/dvp run          # in another shell
 python scripts/seed_file_monitors.py       # 6 monitors, each profiled once
 
 # 3) schedule file arrivals so the "Scheduled arrivals" monitor stays fresh
-python scripts/drop_arrival.py --dest s3://example-bucket/observability/arrivals/daily/
+python scripts/drop_arrival.py --dest s3://your-bucket/observability/arrivals/daily/
 #   install the recurring schedule (edit the repo path inside the file first):
 ( crontab -l 2>/dev/null; sed 's#/REPO#'"$PWD"'#' scripts/file_arrival.crontab ) | crontab -
 ```

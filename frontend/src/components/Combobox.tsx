@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-type Opt = { value: string; label: string };
+type Opt = { value: string; label: string; icon?: ReactNode };
 const norm = (options: (string | Opt)[]): Opt[] =>
   options.map((o) => (typeof o === "string" ? { value: o, label: o } : o));
 
@@ -25,6 +25,7 @@ export function Combobox({
 }) {
   const opts = norm(options);
   const labelOf = (v: string) => opts.find((o) => o.value === v)?.label ?? v;
+  const iconOf = (v: string) => opts.find((o) => o.value === v)?.icon;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState(labelOf(value));
   const [hi, setHi] = useState(0);
@@ -62,8 +63,17 @@ export function Combobox({
     setOpen(false);
   };
 
+  // Show the selected option's icon as a leading glyph — but only when the input reflects the
+  // selection (not while the user is mid-filter), so it never looks stale.
+  const selIcon = unchanged ? iconOf(value) : undefined;
+
   return (
     <div ref={boxRef} className="relative">
+      {selIcon && (
+        <span className="pointer-events-none absolute left-2.5 top-1/2 flex -translate-y-1/2 items-center">
+          {selIcon}
+        </span>
+      )}
       <input
         ref={inputRef}
         value={query}
@@ -95,7 +105,7 @@ export function Combobox({
             setQuery(labelOf(value));
           }
         }}
-        className="w-full rounded-lg border border-slate-300 px-3 py-2 pr-8 text-sm outline-none focus:border-teal disabled:bg-slate-50"
+        className={`w-full rounded-lg border border-slate-300 py-2 pr-8 text-sm outline-none focus:border-teal disabled:bg-slate-50 ${selIcon ? "pl-9" : "pl-3"}`}
       />
       {/* Dropdown affordance — makes it obvious you can pick from a list, not just type. */}
       <button
@@ -140,11 +150,12 @@ export function Combobox({
                     e.preventDefault();
                     pick(o);
                   }}
-                  className={`block w-full px-3 py-1.5 text-left text-sm ${
+                  className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm ${
                     i === hi ? "bg-teal/10 text-teal-700" : "hover:bg-slate-50"
                   }`}
                 >
-                  {o.label}
+                  {o.icon && <span className="flex shrink-0 items-center">{o.icon}</span>}
+                  <span className="truncate">{o.label}</span>
                 </button>
               ))}
               {filtered.length > 200 && (
@@ -177,9 +188,19 @@ export function TablePicker({
   const typeOf = new Map(items.map((i) => [i.name, i.type]));
 
   const q = query.trim().toLowerCase();
+  // Glob-aware filter: a query with * or ? is matched as a wildcard pattern anchored to the whole
+  // name (e.g. `*_vw` → names ending in _vw); otherwise it's a plain substring match.
+  const isGlob = q.includes("*") || q.includes("?");
+  const globRe = isGlob
+    ? new RegExp("^" + q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$")
+    : null;
+  const matchesQuery = (name: string) => {
+    if (!q) return true;
+    const low = name.toLowerCase();
+    return globRe ? globRe.test(low) : low.includes(q);
+  };
   const filtered = items.filter(
-    (i) =>
-      (typeFilter === "all" || i.type === typeFilter) && (!q || i.name.toLowerCase().includes(q)),
+    (i) => (typeFilter === "all" || i.type === typeFilter) && matchesQuery(i.name),
   );
   const nTables = items.filter((i) => i.type !== "view").length;
   const nViews = items.filter((i) => i.type === "view").length;
@@ -259,18 +280,20 @@ export function TablePicker({
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            addTyped();
+            // A wildcard pattern selects every match; a plain name adds that literal table.
+            if (isGlob) { setMany(filtered.map((f) => f.name), true); setQuery(""); }
+            else addTyped();
             e.preventDefault();
           }
         }}
-        placeholder="search tables & views…"
+        placeholder="search or filter (wildcards: *_VW, STG_*)…"
         className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal"
       />
 
       <div className="max-h-56 overflow-auto rounded-lg border border-slate-200">
         {filtered.length === 0 ? (
           <div className="px-3 py-2 text-xs text-slate-400">
-            No match{query ? ` — press Enter to add “${query}”` : ""}.
+            No match{query && !isGlob ? ` — press Enter to add “${query}”` : ""}.
           </div>
         ) : (
           <>

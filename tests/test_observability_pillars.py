@@ -215,7 +215,7 @@ def test_profile_records_freshness_and_quality_from_rows(client):
         "database": "ANALYTICS",
         "schema": "BRONZE",
         "tables": {
-            "BRZ_ORDERS": {
+            "ORDERS": {
                 "columns": [
                     {"name": "ORDER_ID", "data_type": "NUMBER", "nullable": False},
                     {"name": "AMOUNT", "data_type": "NUMBER", "nullable": True},
@@ -237,12 +237,12 @@ def test_profile_records_freshness_and_quality_from_rows(client):
         json={
             "connection_id": conn["id"],
             "name": "bronze",
-            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["BRZ_ORDERS"]},
+            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["ORDERS"]},
             "watermark_column": "LOAD_TS",
             "watermark_type": "timestamp",
         },
     ).json()["data"]["id"]
-    ref = "ANALYTICS.BRONZE.BRZ_ORDERS"
+    ref = "ANALYTICS.BRONZE.ORDERS"
     assert client.post(f"{API}/monitors/{mid}/tables/{ref}:profile").status_code == 200
     cards = client.get(f"{API}/monitors/{mid}/tables/{ref}/pillars").json()["data"]
     by = {c["pillar"]: c for c in cards["pillars"]}
@@ -260,7 +260,7 @@ def test_profile_names_a_missing_watermark(client):
         "database": "ANALYTICS",
         "schema": "BRONZE",
         "tables": {
-            "BRZ_ORDERS": {
+            "ORDERS": {
                 "columns": [{"name": "ORDER_ID", "data_type": "NUMBER", "nullable": False}],
                 "rows": [{"ORDER_ID": 1}],
             }
@@ -275,12 +275,12 @@ def test_profile_names_a_missing_watermark(client):
         json={
             "connection_id": conn["id"],
             "name": "bronze2",
-            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["BRZ_ORDERS"]},
+            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["ORDERS"]},
             "watermark_column": "LOAD_TS",
             "watermark_type": "timestamp",
         },
     ).json()["data"]["id"]
-    ref = "ANALYTICS.BRONZE.BRZ_ORDERS"
+    ref = "ANALYTICS.BRONZE.ORDERS"
     assert client.post(f"{API}/monitors/{mid}/tables/{ref}:profile").status_code == 200
     cards = client.get(f"{API}/monitors/{mid}/tables/{ref}/pillars").json()["data"]
     by = {c["pillar"]: c for c in cards["pillars"]}
@@ -289,13 +289,14 @@ def test_profile_names_a_missing_watermark(client):
     assert "Not configured" not in by["freshness"]["headline"]
 
 
-def test_orderdate_is_offered_as_the_load_time_until_someone_confirms_it(client):
-    assert P.suggest_watermark([{"name": "O_COMMENT"}, {"name": "O_ORDERDATE", "data_type": "DATE"}]) == {
-        "column": "O_ORDERDATE",
-        "type": "date",
-    }
+def test_business_date_is_not_auto_offered_as_the_load_time(client):
+    # A business/event date (O_ORDERDATE) must NOT be auto-picked for freshness: its MAX is when the
+    # last order happened, not when the table loaded, so a freshly-loaded table would read as stale.
+    assert P.suggest_watermark([{"name": "O_COMMENT"}, {"name": "O_ORDERDATE", "data_type": "DATE"}]) is None
     assert P.suggest_watermark([{"name": "AMOUNT"}, {"name": "ORDER_ID"}]) is None
+    # Real load-time columns ARE offered.
     assert P.suggest_watermark([{"name": "LOAD_TS", "data_type": "TIMESTAMP_NTZ"}])["type"] == "timestamp"
+    assert P.suggest_watermark([{"name": "LOADED_AT", "data_type": "TIMESTAMP"}])["column"] == "LOADED_AT"
 
     conn = client.post(
         f"{API}/connections",
@@ -324,11 +325,13 @@ def test_orderdate_is_offered_as_the_load_time_until_someone_confirms_it(client)
     assert scanned.status_code == 200
     cards = client.get(f"{API}/monitors/{mid}/tables/{ref}/pillars").json()["data"]
     by = {c["pillar"]: c for c in cards["pillars"]}
-    assert cards["suggested_watermark"] == {"column": "O_ORDERDATE", "type": "date"}
-    assert by["freshness"]["headline"] == "O_ORDERDATE looks like the load time"
+    # No business date is offered → freshness stays unconfigured (no false "stale") until the user
+    # picks a real load column. No incident is raised from a guessed business date.
+    assert cards["suggested_watermark"] is None
     assert by["freshness"]["status"] == "unknown"
     assert client.get(f"{API}/incidents?active_only=true").json()["data"] == []
 
+    # The user can still set it explicitly if O_ORDERDATE really is their load signal.
     client.post(
         f"{API}/monitors/{mid}:watermark",
         json={"watermark_column": "O_ORDERDATE", "watermark_type": "date"},
@@ -354,12 +357,12 @@ def test_a_set_watermark_is_not_described_as_unconfigured(client):
         json={
             "connection_id": conn,
             "name": "raw sales",
-            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["BRZ_ORDERS"]},
+            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["ORDERS"]},
             "watermark_column": "LOAD_TS",
             "watermark_type": "timestamp",
         },
     ).json()["data"]["id"]
-    ref = "ANALYTICS.BRONZE.BRZ_ORDERS"
+    ref = "ANALYTICS.BRONZE.ORDERS"
     scanned = client.post(
         f"{API}/monitors/{mid}/tables/{ref}/snapshot",
         json={"row_count": 19879, "columns": [{"name": "ORDER_ID", "data_type": "NUMBER"}]},
@@ -385,10 +388,10 @@ def test_a_scan_that_did_not_score_quality_is_not_called_unconfigured(client):
         json={
             "connection_id": conn,
             "name": "raw sales",
-            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["BRZ_ORDERS"]},
+            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["ORDERS"]},
         },
     ).json()["data"]["id"]
-    ref = "ANALYTICS.BRONZE.BRZ_ORDERS"
+    ref = "ANALYTICS.BRONZE.ORDERS"
     scanned = client.post(
         f"{API}/monitors/{mid}/tables/{ref}/snapshot",
         json={"row_count": 19879, "columns": [{"name": "ORDER_ID", "data_type": "NUMBER"}]},
@@ -511,10 +514,10 @@ def test_a_schema_with_no_types_is_not_called_healthy(client):
         json={
             "connection_id": conn,
             "name": "raw sales",
-            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["BRZ_ORDERS"]},
+            "scope": {"database": "ANALYTICS", "schema": "BRONZE", "tables": ["ORDERS"]},
         },
     ).json()["data"]["id"]
-    ref = "ANALYTICS.BRONZE.BRZ_ORDERS"
+    ref = "ANALYTICS.BRONZE.ORDERS"
     names = [
         "ORDER_ID",
         "CUSTOMER_ID",

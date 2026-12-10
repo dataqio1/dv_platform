@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { Connection, MappingSuggestion } from "../types";
+import type { Connection, MappingSuggestion, TableMatchResult } from "../types";
 import { Combobox, TablePicker } from "./Combobox";
-import { Modal } from "./ui";
+import { Button, Modal } from "./ui";
+import { SourceIcon, sourceLabel } from "./SourceIcon";
 
 /** Sparkles "magic" icon — explicitly violet so it stays visible on light/white button states. */
 function SparkleIcon({ className = "h-3.5 w-3.5" }: { className?: string }) {
@@ -180,21 +181,23 @@ function SamplePreview({ columns, rows, max = 5 }: { columns: string[]; rows: un
 }
 
 // ─── one selected dataset: approx count + lazy sample preview ─────────────────
-function DatasetRow({ d, connName, onRemove, onUpdate }: { d: Dataset; connName: string; onRemove: () => void; onUpdate: (patch: Partial<Dataset>) => void }) {
-  const [count, setCount] = useState<{ count: number | null; approx: boolean } | null>(null);
+function DatasetRow({ d, connName, onRemove, onUpdate, count: countProp }: { d: Dataset; connName: string; onRemove: () => void; onUpdate: (patch: Partial<Dataset>) => void; count?: { count: number | null; approx: boolean | null } }) {
+  const [countState, setCount] = useState<{ count: number | null; approx: boolean | null } | null>(null);
   const [open, setOpen] = useState(false);
   const [showFilter, setShowFilter] = useState(!!d.filter);
   const [editing, setEditing] = useState(false);  // SQL datasets: inline query editor
   const [sample, setSample] = useState<{ columns: string[]; rows: unknown[][] } | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
   const sqlPreview = useSqlPreview(d.connId, d.db);  // used only for SQL datasets
+  // Prefer the batched count from the parent; only self-fetch if it wasn't provided.
+  const count = countProp !== undefined ? countProp : countState;
 
   useEffect(() => {
-    if (d.kind !== "table" || !d.schema) return;
+    if (countProp !== undefined || d.kind !== "table" || !d.schema) return;
     let alive = true;
     api.rowCount(d.connId, d.schema, d.name, d.db).then((r) => alive && setCount(r.data)).catch(() => undefined);
     return () => { alive = false; };
-  }, [d.connId, d.schema, d.name, d.db, d.kind]);
+  }, [d.connId, d.schema, d.name, d.db, d.kind, countProp]);
 
   const loadSample = () => {
     if (sample || d.kind !== "table" || !d.schema) { setOpen((o) => !o); return; }
@@ -374,6 +377,176 @@ function SqlComposer({ connId, connLabel, db, suggestedLabel, onAdd }: {
   );
 }
 
+const STRICTNESS: { label: string; hint: string; min: number }[] = [
+  { label: "Exact names", hint: "same name on both sides", min: 1.0 },
+  { label: "Near-exact", hint: "+ prefix/abbreviation", min: 0.8 },
+  { label: "Fuzzy", hint: "+ partial-name matches", min: 0.0 },
+];
+const METHOD_LABEL: Record<string, string> = {
+  USER_PROVIDED: "manual", EXACT_MATCH: "exact", PREFIX_MATCH: "prefix",
+  ABBREVIATION_MATCH: "abbrev", SUFFIX_MATCH: "partial",
+};
+
+/** Schema picker for one side of an auto-match (connection → schema). */
+function SchemaPicker({
+  label, connections, connId, schema, onConn, onSchema,
+}: {
+  label: string; connections: Connection[]; connId: string; schema: string;
+  onConn: (v: string) => void; onSchema: (v: string) => void;
+}) {
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!connId) { setSchemas([]); return; }
+    setLoading(true);
+    api.listSchemas(connId).then((r) => setSchemas(r.data.schemas ?? []))
+      .catch(() => setSchemas([])).finally(() => setLoading(false));
+  }, [connId]);
+  const opts = connections.map((c) => ({
+    value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`,
+    icon: <SourceIcon type={c.source_type} className="h-4 w-4" />,
+  }));
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</div>
+      <Combobox value={connId} onChange={(v) => { onConn(v); onSchema(""); }} options={opts} allowCustom={false} placeholder="connection" />
+      <Combobox value={schema} onChange={onSchema} options={schemas} loading={loading} placeholder="select a schema" />
+    </div>
+  );
+}
+
+/** Auto-match two schemas' tables by name (fuzzy + manual override) so a batch compares only the
+ *  overlap of an asymmetric set — e.g. a 1000-table Oracle source vs the ~100 copied to Snowflake.
+ *  Lists both catalogs server-side (you never pick the big side by hand) and hands back the chosen
+ *  pairs as datasets + mappings for the batch wizard. */
+export function AutoMatchBar({
+  connections, onApply,
+}: {
+  connections: Connection[];
+  onApply: (src: Dataset[], dst: Dataset[], mappings: Mapping[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [srcConn, setSrcConn] = useState("");
+  const [srcSchema, setSrcSchema] = useState("");
+  const [dstConn, setDstConn] = useState("");
+  const [dstSchema, setDstSchema] = useState("");
+  const [strict, setStrict] = useState(2); // default Fuzzy
+  const [res, setRes] = useState<TableMatchResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const ready = !!(srcConn && srcSchema && dstConn && dstSchema);
+  const find = async () => {
+    setLoading(true); setErr(null); setRes(null);
+    try {
+      const r = await api.matchBatchTables({
+        source: { connection_id: srcConn, schema: srcSchema },
+        target: { connection_id: dstConn, schema: dstSchema },
+        min_confidence: STRICTNESS[strict].min,
+      });
+      setRes(r.data);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "match failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const apply = () => {
+    if (!res) return;
+    const pairs = res.pairs.slice(0, res.max_batch);
+    const src: Dataset[] = [];
+    const dst: Dataset[] = [];
+    const mappings: Mapping[] = [];
+    for (const p of pairs) {
+      const a: Dataset = { id: newId(), connId: srcConn, kind: "table", schema: srcSchema, name: p.source_table };
+      const b: Dataset = { id: newId(), connId: dstConn, kind: "table", schema: dstSchema, name: p.target_table };
+      src.push(a); dst.push(b); mappings.push({ srcId: a.id, dstId: b.id });
+    }
+    onApply(src, dst, mappings);
+    setOpen(false);
+  };
+
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)}
+        className="flex w-full items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-left hover:bg-violet-100">
+        <SparkleIcon className="h-4 w-4" />
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-violet-900">Comparing two whole schemas? Auto-match tables</div>
+          <div className="text-xs text-violet-700">Pairs tables by name and compares only the ones in both — ideal when the source has far more tables than the target.</div>
+        </div>
+      </button>
+    );
+  }
+
+  return (
+    <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-semibold text-violet-900"><SparkleIcon className="h-4 w-4" /> Auto-match tables across two schemas</div>
+        <button onClick={() => setOpen(false)} className="text-xs text-slate-500 hover:text-slate-700">Close</button>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <SchemaPicker label="Source schema" connections={connections} connId={srcConn} schema={srcSchema} onConn={setSrcConn} onSchema={setSrcSchema} />
+        <SchemaPicker label="Target schema" connections={connections} connId={dstConn} schema={dstSchema} onConn={setDstConn} onSchema={setDstSchema} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Matching</span>
+        {STRICTNESS.map((o, i) => (
+          <button key={o.label} onClick={() => setStrict(i)} title={o.hint}
+            className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${strict === i ? "bg-violet-600 text-white" : "bg-white text-slate-600 ring-1 ring-inset ring-slate-200"}`}>
+            {o.label}
+          </button>
+        ))}
+        <Button onClick={find} disabled={!ready || loading} className="ml-auto">
+          {loading ? "Matching…" : "Find matches"}
+        </Button>
+      </div>
+      {err && <p className="text-xs text-rose-600">{err}</p>}
+
+      {res && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+            <span className="font-semibold text-violet-900">{res.matched} matched</span>
+            <span className="text-slate-500">{res.source_count} source · {res.target_count} target</span>
+            {res.source_only.length > 0 && <span className="text-amber-700">{res.source_only.length} only in source</span>}
+            {res.target_only.length > 0 && <span className="text-amber-700">{res.target_only.length} only in target</span>}
+          </div>
+          {res.warnings.map((w, i) => <p key={i} className="text-[11px] text-amber-700">⚠ {w.message}</p>)}
+          {res.matched === 0 ? (
+            <p className="text-xs text-slate-500">No tables matched — try a looser matching level, or map them by hand.</p>
+          ) : (
+            <>
+              <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+                {res.pairs.slice(0, res.max_batch).map((p, i) => (
+                  <div key={i} className="flex items-center gap-2 border-b border-slate-50 px-3 py-1.5 text-xs last:border-0">
+                    <span className="font-medium text-navy">{p.source_table}</span>
+                    <span className="text-slate-300">→</span>
+                    <span className="font-medium text-navy">{p.target_table}</span>
+                    <span className={`ml-auto rounded px-1.5 py-0.5 text-[10px] ${p.confidence >= 1 ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                      {METHOD_LABEL[p.method] ?? p.method} · {Math.round(p.confidence * 100)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {(res.source_only.length > 0 || res.target_only.length > 0) && (
+                <p className="text-[11px] text-slate-400">
+                  Unmatched (not compared): {[...res.source_only.map((t) => `src:${t}`), ...res.target_only.map((t) => `tgt:${t}`)].slice(0, 12).join(", ")}
+                  {res.source_only.length + res.target_only.length > 12 ? " …" : ""}
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                <Button onClick={apply}>Use these {Math.min(res.matched, res.max_batch)} pairs</Button>
+                <span className="text-[11px] text-slate-400">You can tweak or remove pairs in the next step.</span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DatasetListPanel({
   title, subtitle, connections, datasets, onChange,
 }: {
@@ -411,7 +584,7 @@ export function DatasetListPanel({
   }, [connId, schema]);
 
   const connName = (id: string) => connections.find((c) => c.id === id)?.name ?? id.slice(0, 6);
-  const connOpts = connections.map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }));
+  const connOpts = connections.map((c) => ({ value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }));
 
   const pickedHere = datasets.filter((d) => d.kind === "table" && d.connId === connId && d.schema === schema).map((d) => d.name);
   const setPickedHere = (names: string[]) => {
@@ -425,6 +598,36 @@ export function DatasetListPanel({
   const update = (id: string, patch: Partial<Dataset>) => onChange(datasets.map((d) => (d.id === id ? { ...d, ...patch } : d)));
   const remove = (id: string) => onChange(datasets.filter((d) => d.id !== id));
   const sqlDatasets = datasets.filter((d) => d.kind === "sql");
+
+  // Batch row counts: one request per connection for ALL its selected tables (instead of one
+  // request per table row). Keyed by connId|db|schema|name. The warehouse side returns the cheap
+  // metadata estimate in a single query and caches it — no per-table COUNT(*) scans.
+  const rck = (x: Dataset) => `${x.connId}|${x.db || ""}|${x.schema || ""}|${x.name}`;
+  const [counts, setCounts] = useState<Record<string, { count: number | null; approx: boolean | null }>>({});
+  const tableSig = datasets.filter((d) => d.kind === "table" && d.schema).map(rck).sort().join("§");
+  useEffect(() => {
+    const tbls = datasets.filter((d) => d.kind === "table" && d.schema);
+    if (tbls.length === 0) return;
+    const byConn = new Map<string, Dataset[]>();
+    for (const d of tbls) byConn.set(d.connId, [...(byConn.get(d.connId) ?? []), d]);
+    let alive = true;
+    byConn.forEach((ds, cid) => {
+      const items = ds.map((d) => ({ schema: d.schema as string, table: d.name, database: d.db || undefined }));
+      api.rowCounts(cid, items).then((r) => {
+        if (!alive) return;
+        setCounts((prev) => {
+          const next = { ...prev };
+          for (const d of ds) {
+            const v = r.data.counts[`rowcount:${d.db || ""}:${d.schema}:${d.name}`];
+            if (v) next[rck(d)] = { count: v.count, approx: v.approx };
+          }
+          return next;
+        });
+      }).catch(() => undefined);
+    });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tableSig]);
 
   return (
     <div className="space-y-3">
@@ -471,14 +674,23 @@ export function DatasetListPanel({
 
         {/* Right: selected datasets with counts + preview */}
         <div className="rounded-xl border border-slate-200 bg-white">
-          <div className="border-b border-slate-100 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500">
-            Selected · {datasets.length}
+          <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+            <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Selected · {datasets.length}</span>
+            {datasets.length > 0 && (
+              <button
+                onClick={() => onChange([])}
+                className="text-[11px] font-medium text-slate-400 hover:text-rose-600"
+                title="Remove all selected datasets"
+              >
+                Clear all
+              </button>
+            )}
           </div>
           {datasets.length === 0 ? (
             <p className="px-3 py-6 text-center text-xs text-slate-400">Nothing selected yet — pick tables or add a SQL query.</p>
           ) : (
             <div className="max-h-[36rem] overflow-auto">
-              {datasets.map((d) => <DatasetRow key={d.id} d={d} connName={connName(d.connId)} onRemove={() => remove(d.id)} onUpdate={(patch) => update(d.id, patch)} />)}
+              {datasets.map((d) => <DatasetRow key={d.id} d={d} connName={connName(d.connId)} onRemove={() => remove(d.id)} onUpdate={(patch) => update(d.id, patch)} count={d.kind === "table" ? (counts[rck(d)] ?? null) : undefined} />)}
             </div>
           )}
         </div>

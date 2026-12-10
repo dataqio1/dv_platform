@@ -30,6 +30,12 @@ export default function EtlTools() {
   const [scd2, setScd2] = useState<Scd2>(EMPTY_SCD2);
   const [busy, setBusy] = useState(false);
 
+  // YAML upload (the deploy-safe path: customer fills our template, uploads it → tenant data)
+  const [yamlText, setYamlText] = useState("");
+  const [uploadErr, setUploadErr] = useState<string | null>(null);
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
   const reload = useCallback(() => {
     api
       .listMetadataConventions()
@@ -47,6 +53,9 @@ export default function EtlTools() {
     setRows(blankRows());
     setScd2(EMPTY_SCD2);
     setErr(null);
+    setYamlText("");
+    setUploadErr(null);
+    setUploadMsg(null);
   };
 
   const startEdit = (c: MetadataConvention) => {
@@ -57,6 +66,14 @@ export default function EtlTools() {
     const s = (c.scd2 ?? {}) as Record<string, string>;
     setScd2({ start: s.start ?? "", end: s.end ?? "", current: s.current ?? "" });
     setErr(null);
+    // Show the YAML the customer provided, so they can edit it here too (not just the form).
+    setYamlText("");
+    setUploadErr(null);
+    setUploadMsg(null);
+    api
+      .getMetadataConventionYaml(c.id)
+      .then(setYamlText)
+      .catch((e) => setUploadErr(`Could not load the tool's YAML: ${(e as Error).message}`));
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -98,6 +115,43 @@ export default function EtlTools() {
     }
   };
 
+  const onPickFile = async (file: File | undefined) => {
+    if (!file) return;
+    setYamlText(await file.text());
+    setUploadErr(null);
+    setUploadMsg(null);
+  };
+
+  const uploadYaml = async () => {
+    if (!yamlText.trim()) return setUploadErr("Choose or paste a filled YAML template first.");
+    setUploading(true);
+    setUploadErr(null);
+    setUploadMsg(null);
+    try {
+      if (editingId) {
+        // Save YAML edits back to the SAME tool (no duplicate): validate → structured → update.
+        const parsed = (await api.validateMetadataConventionYaml(yamlText)).data;
+        await api.updateMetadataConvention(editingId, {
+          name: parsed.name,
+          roles: parsed.roles,
+          scd2: parsed.scd2 ?? null,
+          freshness: parsed.freshness ?? null,
+        });
+        setUploadMsg(`Saved YAML changes to “${parsed.name}”.`);
+        resetForm();
+      } else {
+        const r = await api.uploadMetadataConventionYaml(yamlText);
+        setUploadMsg(`Created ETL tool “${r.data.name}”.`);
+        setYamlText("");
+      }
+      reload();
+    } catch (e) {
+      setUploadErr((e as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const remove = async (c: MetadataConvention) => {
     if (!confirm(`Delete ETL tool "${c.name}"? Monitors/connections using it keep their stored columns.`)) return;
     try {
@@ -129,13 +183,57 @@ export default function EtlTools() {
         <h1 className="text-lg font-bold text-navy">ETL Tools</h1>
         <p className="mt-1 max-w-2xl text-sm text-slate-500">
           Define a custom ETL tool as a named set of metadata/audit columns (role → column) that your
-          pipelines stamp into every table — load time, batch id, SCD2 dates, etc. Tools defined here appear
-          in the monitor wizard's <span className="font-medium">ETL tool</span> dropdown, so you declare the
-          audit columns once and reuse them everywhere.
+          pipelines stamp into every table — load time, batch id, and the CDC Type-2 columns
+          (surrogate key, business key, effective-from/to, current flag, version, record hash). Tools
+          appear in the monitor wizard's <span className="font-medium">ETL tool</span> dropdown. The
+          quickest way for a custom tool is to <span className="font-medium">download the YAML template,
+          fill it in, and upload it</span> — uploaded tools are your own data and are never changed by a
+          platform upgrade.
         </p>
       </div>
 
       {err && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{err}</div>}
+
+      {/* Upload from YAML template — the deploy-safe path (customer customizations stay as tenant data) */}
+      <Card className="space-y-3 p-6">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-bold uppercase tracking-wide text-navy">
+            {editingId ? `Edit YAML — ${name}` : "Upload an ETL tool (YAML)"}
+          </h2>
+          <a
+            href={api.metadataConventionTemplateUrl()}
+            download
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-teal hover:text-teal-700"
+          >
+            ↓ Download CDC Type-2 template
+          </a>
+        </div>
+        <p className="text-xs text-slate-500">
+          {editingId
+            ? "This is the YAML for the tool you're editing — change it and Save, or edit the form below. Both save to the same tool."
+            : "Fill the template with your tool's column names, then upload it here. Validated against the CDC Type-2 role vocabulary — nothing is executed."}
+        </p>
+        {uploadErr && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{uploadErr}</div>}
+        {uploadMsg && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{uploadMsg}</div>}
+        <input
+          type="file"
+          accept=".yaml,.yml,text/yaml,application/x-yaml"
+          onChange={(e) => onPickFile(e.target.files?.[0])}
+          className="block text-xs text-slate-500 file:mr-3 file:rounded-lg file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-600 hover:file:border-teal"
+        />
+        <textarea
+          value={yamlText}
+          onChange={(e) => { setYamlText(e.target.value); setUploadErr(null); setUploadMsg(null); }}
+          placeholder="…or paste the filled YAML here"
+          rows={8}
+          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
+        />
+        <Button onClick={uploadYaml} disabled={uploading}>
+          {uploading
+            ? editingId ? "Saving…" : "Uploading…"
+            : editingId ? "Save YAML changes" : "Create from YAML"}
+        </Button>
+      </Card>
 
       {/* Create / edit form */}
       <Card className="space-y-4 p-6">
@@ -224,7 +322,15 @@ export default function EtlTools() {
                   <div className="font-semibold text-navy">{c.name}</div>
                   <div className="mt-1">{roleChips(c)}</div>
                 </div>
-                <div className="flex shrink-0 gap-2">
+                <div className="flex shrink-0 items-center gap-2">
+                  <a
+                    href={api.metadataConventionYamlUrl(c.id)}
+                    download
+                    className="rounded-lg px-2 py-1 text-sm font-medium text-slate-500 hover:text-teal-700"
+                    title="Download as YAML (edit and re-upload)"
+                  >
+                    ↓ YAML
+                  </a>
                   <Button variant="ghost" onClick={() => startEdit(c)}>Edit</Button>
                   <Button variant="ghost" onClick={() => remove(c)}>Delete</Button>
                 </div>

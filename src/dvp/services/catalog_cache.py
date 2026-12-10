@@ -35,6 +35,10 @@ def databases_key() -> str:
     return "databases"
 
 
+def rowcount_key(database: str | None, schema: str, table: str) -> str:
+    return f"rowcount:{database or ''}:{schema}:{table}"
+
+
 class CatalogCacheStore:
     def __init__(self, store: MetadataStore) -> None:
         self.store = store

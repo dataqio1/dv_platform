@@ -5,8 +5,9 @@ import type { CompareBatch, CompareJob, Connection, TableColumn, TableLoadConfig
 import { Button, Field, Modal, TextInput } from "./ui";
 import { Combobox, TablePicker } from "./Combobox";
 import { TableLoadConfigRow, patternToLoadType, type PatternSpecs } from "./TableLoadConfig";
-import { DatasetListPanel, MappingStep, datasetSpec, type ColPair, type Dataset, type Mapping } from "./DatasetMapping";
+import { AutoMatchBar, DatasetListPanel, MappingStep, datasetSpec, type ColPair, type Dataset, type Mapping } from "./DatasetMapping";
 import { ScheduleControl } from "./ScheduleControl";
+import { SourceIcon, sourceLabel } from "./SourceIcon";
 
 // In-progress wizard state is held in sessionStorage so navigating away and back
 // (within the session) doesn't lose the form. Cleared on submit or cancel.
@@ -257,7 +258,7 @@ function DataPanel({
     }
   }
 
-  const connOpts = (fileMode ? fileConns : connections).map((c) => ({ value: c.id, label: `${c.name} (${c.source_type})` }));
+  const connOpts = (fileMode ? fileConns : connections).map((c) => ({ value: c.id, label: `${c.name} (${sourceLabel(c.source_type)})`, icon: <SourceIcon type={c.source_type} className="h-4 w-4" /> }));
   const tableOpts = tables.map((t) => ({ value: t.name, label: t.type === "view" ? `${t.name}  (view)` : t.name }));
   const selectedTables = table.split(/[,\n]/).map((t) => t.trim()).filter(Boolean);
 
@@ -1275,13 +1276,21 @@ export function TestCaseWizard({
 
       {/* Compare — guided: step 2 source, step 3 target, step 4 mapping. */}
       {isCompare && step === 2 && (
-        <DatasetListPanel
-          title={`Source datasets — ${kindMeta.label}`}
-          subtitle="Pick the source tables/files or add SQL datasets (any connection). Each shows an approximate row count; expand Preview to see sample rows."
-          connections={connections}
-          datasets={s.srcDatasets}
-          onChange={(d) => set({ srcDatasets: d })}
-        />
+        <div className="space-y-3">
+          {s.batch && (
+            <AutoMatchBar
+              connections={connections}
+              onApply={(srcDatasets, dstDatasets, mappings) => set({ srcDatasets, dstDatasets, mappings })}
+            />
+          )}
+          <DatasetListPanel
+            title={`Source datasets — ${kindMeta.label}`}
+            subtitle="Pick the source tables/files or add SQL datasets (any connection). Each shows an approximate row count; expand Preview to see sample rows."
+            connections={connections}
+            datasets={s.srcDatasets}
+            onChange={(d) => set({ srcDatasets: d })}
+          />
+        </div>
       )}
       {isCompare && step === 3 && (
         <DatasetListPanel

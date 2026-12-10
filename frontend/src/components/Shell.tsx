@@ -5,11 +5,14 @@ import { tzLabel } from "../tz";
 import { Icon } from "./vex";
 import { QueueBell } from "./QueueBell";
 import { ProjectSwitcher } from "./ProjectSwitcher";
+import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { CopilotChat } from "./CopilotChat";
 
 const NAV = [
   { to: "/validation", label: "Data Validation", icon: "validation" as const, match: "/validation" },
   { to: "/find-column", label: "Find Column", icon: "search" as const, match: "/find-column" },
   { to: "/observability", label: "Data Observability", icon: "observability" as const, match: "/observability" },
+  { to: "/jobs", label: "Jobs", icon: "projects" as const, match: "/jobs" },
   { to: "/admin", label: "Administration", icon: "admin" as const, match: "/admin", admin: true },
 ];
 
@@ -85,6 +88,8 @@ function TopBar() {
   return (
     <header className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-slate-200 bg-white/90 px-6 backdrop-blur">
       <div className="flex items-center gap-2 text-sm">
+        <WorkspaceSwitcher />
+        <span className="text-slate-300">/</span>
         <span className="text-slate-400">Project</span>
         <ProjectSwitcher variant="bar" />
         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
@@ -111,6 +116,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <TopBar />
         <main className="mx-auto max-w-[1180px] px-8 py-7">{children}</main>
       </div>
+      <CopilotChat />
     </div>
   );
 }

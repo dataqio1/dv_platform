@@ -70,31 +70,36 @@ def _parse_ts(value: object) -> datetime | None:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
-def build_sql(rule: dict, table_sql: str, *, dialect: str = "sqlite") -> str:
-    """Return a SQL statement that yields a single metric value as column `v`."""
+# Rule types whose metric is a per-ROW aggregate (COUNT/SUM over a predicate) — these can be grouped
+# by day in ONE query (build_sql(..., day_expr=...)) to backfill N days of history efficiently.
+DAY_GROUPABLE_RULE_TYPES = frozenset(
+    {"row_count", "not_null", "null_rate", "range", "in_set", "regex"}
+)
+
+
+def build_sql(rule: dict, table_sql: str, *, dialect: str = "sqlite", day_expr: str | None = None) -> str:
+    """Return a SQL statement that yields the rule's metric as column `v`.
+
+    When `day_expr` is given (and the rule type is in DAY_GROUPABLE_RULE_TYPES), the statement returns
+    ONE ROW PER DAY — `SELECT <day_expr> AS d, <metric> AS v ... GROUP BY <day_expr>` — so a backfill
+    can reconstruct N days of rule history in a single round-trip instead of one query per day."""
     rtype = rule["type"]
     cols = rule.get("columns") or []
     cfg = rule.get("config") or {}
 
+    # --- per-row aggregate rules: a value expression + an optional WHERE, assembled scalar or by-day ---
+    val: str | None = None
+    where: str | None = None
     if rtype == "row_count":
-        return f"SELECT COUNT(*) AS v FROM {table_sql}"
-    if rtype == "not_null":
+        val = "COUNT(*)"
+    elif rtype == "not_null":
         if not cols:
             raise ValidationError("not_null rule needs at least one column")
-        pred = " OR ".join(f"{_q(c)} IS NULL" for c in cols)
-        return f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {pred}"
-    if rtype == "null_rate":
+        val, where = "COUNT(*)", " OR ".join(f"{_q(c)} IS NULL" for c in cols)
+    elif rtype == "null_rate":
         c = _q(cols[0])
-        return (
-            f"SELECT CAST(SUM(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END) AS FLOAT)"
-            f"/NULLIF(COUNT(*),0) AS v FROM {table_sql}"
-        )
-    if rtype == "unique":
-        if not cols:
-            raise ValidationError("unique rule needs at least one column")
-        keys = ", ".join(_q(c) for c in cols)
-        return f"SELECT COUNT(*) AS v FROM (SELECT 1 FROM {table_sql} GROUP BY {keys} HAVING COUNT(*)>1) d"
-    if rtype == "range":
+        val = f"CAST(SUM(CASE WHEN {c} IS NULL THEN 1 ELSE 0 END) AS FLOAT)/NULLIF(COUNT(*),0)"
+    elif rtype == "range":
         c = _q(cols[0])
         lo, hi = cfg.get("min_value"), cfg.get("max_value")
         conds = []
@@ -102,20 +107,28 @@ def build_sql(rule: dict, table_sql: str, *, dialect: str = "sqlite") -> str:
             conds.append(f"{c} < {_lit(lo)}")
         if hi is not None:
             conds.append(f"{c} > {_lit(hi)}")
-        pred = " OR ".join(conds) or "1=0"
-        return f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {pred}"
-    if rtype == "in_set":
+        val, where = "COUNT(*)", (" OR ".join(conds) or "1=0")
+    elif rtype == "in_set":
         c = _q(cols[0])
         vals = ", ".join(_lit(v) for v in cfg.get("values", []))
-        return f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {c} NOT IN ({vals})"
-    if rtype == "regex":
+        val, where = "COUNT(*)", f"{c} NOT IN ({vals})"
+    elif rtype == "regex":
         c = _q(cols[0])
         pat = cfg.get("pattern", ".*")
-        if dialect in ("snowflake", "oracle"):
-            cond = f"NOT REGEXP_LIKE({c}, {_lit(pat)})"
-        else:
-            cond = f"NOT ({c} REGEXP {_lit(pat)})"
-        return f"SELECT COUNT(*) AS v FROM {table_sql} WHERE {c} IS NOT NULL AND {cond}"
+        cond = f"NOT REGEXP_LIKE({c}, {_lit(pat)})" if dialect in ("snowflake", "oracle") else f"NOT ({c} REGEXP {_lit(pat)})"
+        val, where = "COUNT(*)", f"{c} IS NOT NULL AND {cond}"
+
+    if val is not None:
+        where_sql = f" WHERE {where}" if where else ""
+        if day_expr:
+            return f"SELECT {day_expr} AS d, {val} AS v FROM {table_sql}{where_sql} GROUP BY {day_expr}"
+        return f"SELECT {val} AS v FROM {table_sql}{where_sql}"
+
+    if rtype == "unique":
+        if not cols:
+            raise ValidationError("unique rule needs at least one column")
+        keys = ", ".join(_q(c) for c in cols)
+        return f"SELECT COUNT(*) AS v FROM (SELECT 1 FROM {table_sql} GROUP BY {keys} HAVING COUNT(*)>1) d"
     if rtype == "freshness":
         c = _q(cols[0]) if cols else None
         if c is None:
