@@ -53,6 +53,9 @@ export default function EtlTools() {
     setRows(blankRows());
     setScd2(EMPTY_SCD2);
     setErr(null);
+    setYamlText("");
+    setUploadErr(null);
+    setUploadMsg(null);
   };
 
   const startEdit = (c: MetadataConvention) => {
@@ -63,6 +66,14 @@ export default function EtlTools() {
     const s = (c.scd2 ?? {}) as Record<string, string>;
     setScd2({ start: s.start ?? "", end: s.end ?? "", current: s.current ?? "" });
     setErr(null);
+    // Show the YAML the customer provided, so they can edit it here too (not just the form).
+    setYamlText("");
+    setUploadErr(null);
+    setUploadMsg(null);
+    api
+      .getMetadataConventionYaml(c.id)
+      .then(setYamlText)
+      .catch((e) => setUploadErr(`Could not load the tool's YAML: ${(e as Error).message}`));
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -117,9 +128,22 @@ export default function EtlTools() {
     setUploadErr(null);
     setUploadMsg(null);
     try {
-      const r = await api.uploadMetadataConventionYaml(yamlText);
-      setUploadMsg(`Created ETL tool “${r.data.name}”.`);
-      setYamlText("");
+      if (editingId) {
+        // Save YAML edits back to the SAME tool (no duplicate): validate → structured → update.
+        const parsed = (await api.validateMetadataConventionYaml(yamlText)).data;
+        await api.updateMetadataConvention(editingId, {
+          name: parsed.name,
+          roles: parsed.roles,
+          scd2: parsed.scd2 ?? null,
+          freshness: parsed.freshness ?? null,
+        });
+        setUploadMsg(`Saved YAML changes to “${parsed.name}”.`);
+        resetForm();
+      } else {
+        const r = await api.uploadMetadataConventionYaml(yamlText);
+        setUploadMsg(`Created ETL tool “${r.data.name}”.`);
+        setYamlText("");
+      }
       reload();
     } catch (e) {
       setUploadErr((e as Error).message);
@@ -173,7 +197,9 @@ export default function EtlTools() {
       {/* Upload from YAML template — the deploy-safe path (customer customizations stay as tenant data) */}
       <Card className="space-y-3 p-6">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="text-sm font-bold uppercase tracking-wide text-navy">Upload an ETL tool (YAML)</h2>
+          <h2 className="text-sm font-bold uppercase tracking-wide text-navy">
+            {editingId ? `Edit YAML — ${name}` : "Upload an ETL tool (YAML)"}
+          </h2>
           <a
             href={api.metadataConventionTemplateUrl()}
             download
@@ -183,8 +209,9 @@ export default function EtlTools() {
           </a>
         </div>
         <p className="text-xs text-slate-500">
-          Fill the template with your tool's column names, then upload it here. Validated against the
-          CDC Type-2 role vocabulary — nothing is executed.
+          {editingId
+            ? "This is the YAML for the tool you're editing — change it and Save, or edit the form below. Both save to the same tool."
+            : "Fill the template with your tool's column names, then upload it here. Validated against the CDC Type-2 role vocabulary — nothing is executed."}
         </p>
         {uploadErr && <div className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{uploadErr}</div>}
         {uploadMsg && <div className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{uploadMsg}</div>}
@@ -202,7 +229,9 @@ export default function EtlTools() {
           className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs outline-none focus:border-teal focus:ring-2 focus:ring-teal/20"
         />
         <Button onClick={uploadYaml} disabled={uploading}>
-          {uploading ? "Uploading…" : "Create from YAML"}
+          {uploading
+            ? editingId ? "Saving…" : "Uploading…"
+            : editingId ? "Save YAML changes" : "Create from YAML"}
         </Button>
       </Card>
 

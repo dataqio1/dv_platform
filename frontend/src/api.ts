@@ -441,6 +441,21 @@ export const api = {
     if (!res.ok) throw new ApiError(json.detail || json.title || `HTTP ${res.status}`, res.status);
     return { data: json.data as MetadataConvention, warnings: (json.warnings as Warning[]) || [] };
   },
+  // Fetch an existing tool's definition as YAML TEXT (not a download) so Edit can show the exact
+  // YAML the customer provided, for an in-place edit-and-save round-trip. Sends tenant headers.
+  getMetadataConventionYaml: async (id: string): Promise<string> => {
+    const res = await fetch(`${BASE}/metadata-conventions/${seg(id)}/yaml`, {
+      headers: { ...tenantHeaders() },
+    });
+    if (!res.ok) throw new ApiError(`Failed to load YAML (HTTP ${res.status})`, res.status);
+    return res.text();
+  },
+  // Parse + validate YAML WITHOUT saving → the structured {name, roles, scd2, freshness}. Used to
+  // save YAML edits back to an existing tool (validate → PUT) so no duplicate is created.
+  validateMetadataConventionYaml: (yamlText: string) =>
+    call<{ name: string; roles: Record<string, string>; scd2?: Record<string, unknown> | null;
+           freshness?: Record<string, unknown> | null }>(
+      "POST", "/metadata-conventions/validate", { yaml: yamlText }),
   // Download links (used in <a href download>): the blank CDC Type-2 template, and an existing tool
   // exported back to YAML for the edit-and-reupload round-trip.
   metadataConventionTemplateUrl: () => `${BASE}/metadata-conventions/template`,

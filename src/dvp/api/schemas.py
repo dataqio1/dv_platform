@@ -599,6 +599,7 @@ class MetadataConventionUpdate(BaseModel):
     name: str | None = None
     roles: dict | None = None
     scd2: dict | None = None
+    freshness: dict | None = None
 
 
 class FeedbackCreate(BaseModel):

@@ -136,6 +136,47 @@ def test_upload_creates_group_scoped_tool_and_round_trips(client):
     assert reparsed["roles"] == created["roles"]
 
 
+def test_edit_a_yaml_created_tool_shows_and_saves_its_yaml(client):
+    """The exact flow a customer hits: define a tool from YAML, then EDIT it. The tool's YAML must
+    be fetchable again (so the UI can repopulate the editor), and saving edited YAML must update the
+    SAME tool (validate → PUT) — including the freshness block — not create a duplicate."""
+    yaml_text = (
+        "name: DEF Loader\n"
+        "roles:\n"
+        "  effective_from: SRC_EFF_START_DATE\n"
+        "  effective_to: SRC_EFF_END_DATE\n"
+        "  batch_id: BATCH_ID\n"
+        "freshness:\n"
+        "  begin_column: BATCH_START_TS\n"
+        "  end_column: BATCH_END_TS\n"
+    )
+    created = client.post(f"{API}/metadata-conventions/upload", content=yaml_text.encode()).json()["data"]
+    cid = created["id"]
+
+    # Edit → the UI re-fetches the tool's YAML. It must come back and carry what the customer gave.
+    dl = client.get(f"{API}/metadata-conventions/{cid}/yaml")
+    assert dl.status_code == 200
+    assert "SRC_EFF_START_DATE" in dl.text and "BATCH_END_TS" in dl.text
+
+    # Customer tweaks the YAML (rename a column + the tool), validates, saves to the SAME id.
+    edited_yaml = dl.text.replace("BATCH_ID", "LOAD_BATCH_ID").replace("DEF Loader", "DEF Loader v2")
+    parsed = client.post(f"{API}/metadata-conventions/validate", json={"yaml": edited_yaml}).json()["data"]
+    saved = client.put(f"{API}/metadata-conventions/{cid}", json={
+        "name": parsed["name"], "roles": parsed["roles"],
+        "scd2": parsed["scd2"], "freshness": parsed["freshness"],
+    }).json()["data"]
+
+    # Same tool, updated in place — not a new one.
+    assert saved["id"] == cid
+    assert saved["name"] == "DEF Loader v2"
+    assert saved["roles"]["batch_id"] == "LOAD_BATCH_ID"
+    assert saved["freshness"] == {"begin_column": "BATCH_START_TS", "end_column": "BATCH_END_TS"}
+    # exactly one custom tool with this id exists (no duplicate created by the save)
+    lst = client.get(f"{API}/metadata-conventions").json()["data"]
+    assert sum(1 for c in lst if c["id"] == cid) == 1
+    assert not any(c["name"] == "DEF Loader" for c in lst)  # old name is gone, not duplicated
+
+
 def test_upload_rejects_bad_yaml_with_helpful_detail(client):
     r = client.post(
         f"{API}/metadata-conventions/upload",
